@@ -101,6 +101,13 @@ def gmresm(A, b, x, no_restarts=200, m=4, tolerance=1e-6, iterations_convergence
             h[j+1,j] = np.linalg.norm(v_hat)
             
             no_iters += 1
+
+            # Apply previous rotations (before the exact-solution check below, as y is also solved for with column j of h when exiting there)
+            for i in range(j): # 0 to incl j-1 (skipped when j=0 as desired)
+                temp = cos[i]*h[i, j] - sin[i]*h[i+1, j]
+                h[i+1, j] = sin[i]*h[i, j] + cos[i]*h[i+1, j]
+                h[i, j] = temp
+
             if h[j+1, j] < 1e-15: # we will have v filled until and incl v[j], not v[j+1]. so nonzero v length = j+1. we will have h filled until and incl h[j,j]. so length is (j+1)x(j+1).
                 # exact Krylov solution found
                 converged = True
@@ -110,12 +117,6 @@ def gmresm(A, b, x, no_restarts=200, m=4, tolerance=1e-6, iterations_convergence
                 break
             
             v[j+1] = v_hat/h[j+1,j]
-
-            # Apply previous rotations
-            for i in range(j): # 0 to incl j-1 (skipped when j=0 as desired)
-                temp = cos[i]*h[i, j] - sin[i]*h[i+1, j]
-                h[i+1, j] = sin[i]*h[i, j] + cos[i]*h[i+1, j]
-                h[i, j] = temp
 
             # Compute new rotation
             denom = np.hypot(h[j+1, j], h[j, j]) # sqrt(h[j+1,j]*h[j+1,j] + h[j,j]*h[j,j])
