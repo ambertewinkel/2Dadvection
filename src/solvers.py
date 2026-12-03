@@ -168,6 +168,124 @@ def gmresm(A, b, x, no_restarts=200, m=4, tolerance=1e-6, iterations_convergence
     return x
 
 
+def gmresm(A, b, x, no_restarts=200, m=4, tolerance=1e-6, iterations_convergence=np.zeros(10), it=0):
+    """
+    Matrixfree solution of linear Ax=b system using GMRES(m) method. (matrixfree through a function that computes Ax with def A(x))).
+    Semi-optimised version (i.e., implemented QR factorisation/least squares minimisation in Saad and Schultz 1986 p.860-862, but not the last step part).
+    However, GMRES(m) does need a small matrix H (R_k here) to be stored and solved. Apart from that, it currently stores a V matrix, arrays of size (m+1,N) where N is the size of the problem. This could be improved to reduce memory usage (memory usage is already improved with the restarting).
+    --- IN --- 
+    A: function to implement the A matrix
+    b: N vector, rhs of equation
+    x: N vector, initial guess for solution
+    --- OUT ---
+    x : converged (or cut short) solution
+    """
+    x = x.copy()
+
+    r0 = b - A(x)
+
+    reltol = tolerance * np.linalg.norm(b) # relative tolerance; see GMRES slides https://www.dmsa.unipd.it/~berga/Teaching/Phd/gmres_slides.pdf and Wikipedia https://en.wikipedia.org/wiki/Generalized_minimal_residual_method; I think MATLAB and Python compare the residual to the relative tolerance as well: https://www.mathworks.com/help/matlab/ref/gmres.html and https://docs.scipy.org/doc/scipy/reference/generated/scipy.sparse.linalg.gmres.html
+    norm_oldres = np.linalg.norm(r0)
+    #print('initial residual:', norm_oldres)
+
+    if norm_oldres <= reltol:
+        #print(f"Initial guess is already good enough with residual {norm_oldres} (relative tolerance {reltol}).")
+        return x
+    #else: 
+        #print(f"Iterating (it={it}). Initial residual: {norm_oldres} (relative tolerance {reltol}).")
+    converged = False
+
+    no_iters = 0
+
+    for irestart in range(no_restarts): # restart loop
+        h = np.zeros((m+1, m), dtype=np.float64)
+        v = np.zeros((m+1, *np.shape(r0)), dtype=np.float64)
+        v_hat = np.zeros(np.shape(r0), dtype=np.float64)
+        v[0] = r0/norm_oldres
+
+        cos = np.zeros(m, dtype=np.float64)
+        sin = np.zeros(m, dtype=np.float64)
+        g = np.zeros(m+1, dtype=np.float64)
+        g[0] = norm_oldres # residual norm at start of restart loop
+        jend = m
+
+        for j in range(m): # 0 to incl m-1 # if no early convergence: v and h max size is m
+            Avj = A(v[j])
+            v_hat = Avj.copy()
+            for i in range(j+1): # 0 to incl j # Gram-Schmidt
+                h[i, j] = np.dot(Avj.ravel(), v[i].ravel())
+                v_hat -= h[i, j] * v[i]
+
+            h[j+1,j] = np.linalg.norm(v_hat)
+            
+            no_iters += 1
+
+            # Apply previous rotations (before the exact-solution check below, as y is also solved for with column j of h when exiting there)
+            for i in range(j): # 0 to incl j-1 (skipped when j=0 as desired)
+                temp = cos[i]*h[i, j] - sin[i]*h[i+1, j]
+                h[i+1, j] = sin[i]*h[i, j] + cos[i]*h[i+1, j]
+                h[i, j] = temp
+
+            if h[j+1, j] < 1e-15: # we will have v filled until and incl v[j], not v[j+1]. so nonzero v length = j+1. we will have h filled until and incl h[j,j]. so length is (j+1)x(j+1).
+                # exact Krylov solution found
+                converged = True
+                jend = j + 1 # new m if you will
+                if iterations_convergence is not None:
+                    iterations_convergence[it] += no_iters
+                break
+            
+            v[j+1] = v_hat/h[j+1,j]
+
+            # Compute new rotation
+            denom = np.hypot(h[j+1, j], h[j, j]) # sqrt(h[j+1,j]*h[j+1,j] + h[j,j]*h[j,j])
+            cos[j], sin[j] = h[j, j]/denom, - h[j+1, j]/denom
+
+            # Rotating Hbar (builds R in Q Hbar = R factorisation)
+            h[j, j], h[j+1, j] = cos[j]*h[j, j] - sin[j]*h[j+1, j], sin[j]*h[j, j] + cos[j]*h[j+1, j]
+
+            # Apply rotation to g (effectively applying Q to g)
+            temp = cos[j] * g[j] - sin[j] * g[j+1]
+            g[j+1] = sin[j] * g[j] + cos[j] * g[j+1]
+            g[j] = temp
+
+            residual = abs(g[j+1])
+
+            if residual < reltol: # and no_iters > 3:
+                converged = True
+                jend = j + 1
+                if iterations_convergence is not None:
+                    iterations_convergence[it] += no_iters
+                break
+            else:
+                if residual > norm_oldres: # if residual increased after restart, print a warning (this can happen with GMRES(m) if m is too small or the problem is hard)
+                    raise ValueError(f"Residual increased after restart {irestart} (residual: {residual}, old: {norm_oldres}). This may indicate a problem with the solver or the choice of parameters.")
+                
+            norm_oldres = residual
+
+            #print('residual, reltol:', residual, reltol)
+
+        y = np.zeros(jend)
+        for ji in range(jend - 1, -1, -1): # check ending criteria and zeros.
+            y[ji] = (g[ji] - np.dot(h[ji, ji + 1:jend], y[ji + 1:]))/h[ji, ji]
+
+        for i in range(len(y)):
+            x += y[i]*v[i]
+
+        r0 = b - A(x)
+
+        if converged:
+            break
+
+        r0 = b - A(x)
+        
+    residual = np.linalg.norm(r0)
+    if residual >= reltol: 
+        print(f'GMRES(m) did not converge within the given iterations (ktotal,jtotal={no_restarts},{m}). Final residual: {residual}, relative tolerance: {reltol}')
+
+    #print('no_iters, residual, reltol:', no_iters, residual, reltol)
+    return x
+
+
 def gmresm_nonopt(A, b, x, kiter=200, jiter=4, tolerance=1e-6, iterations_convergence=np.zeros(10), it=0):
     """
     Matrixfree solution of linear Ax=b system using GMRES(m) method. (matrixfree through a function that computes Ax with def A(x))).
