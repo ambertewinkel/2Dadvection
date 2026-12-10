@@ -4,6 +4,8 @@ from functools import partial
 import src.solvers as sv
 import src.limiter as lim
 import matplotlib.pyplot as plt
+import scipy.sparse as sps # sparse first-order (upwind) matrix for the 'upwind_lu' preconditioner in adhimex()
+import scipy.sparse.linalg as spla # sparse LU (splu) for the 'upwind_lu' preconditioner in adhimex()
 
 ################# UPWIND SCHEME #################
 
@@ -483,6 +485,55 @@ def diag_adhimex_fifth(config, fields, it, thetafc, thetacf, alpha):
     # Cell [i,j]: its left/bottom face gives the 'right'/'top' weight; its right/top face (rolled) gives the 'left'/'bottom' weight
     return 1. - config.dt*alpha*((wfc_right - np.roll(wfc_left,-1,0))/fields.dxcc + (wcf_top - np.roll(wcf_bottom,-1,1))/fields.dycc) # at [i,j]
 
+
+# Five-point coefficients of the first-order (upwind) version of the implicit AdHImEx matrix, for the 'upwind_lu' and 'upwind_sgs' preconditioners in adhimex(). Checked (Claude): the sparse matrix built from them gives the same P phi as adimex_upwind_matrix_func(cEx=alpha) and as adhimex_matrix_func with firstordermatrix, to rounding (periodic and noflux BCs).
+def upwind_coeffs_adhimex(config, fields, it, thetafc, thetacf, alpha):
+    """Coefficients of the first-order (upwind) matrix P phi = phi - dt*alpha*fluxdiv(first_order(phi), thetafc, thetacf): the implicit AdHImEx matrix with first-order instead of fifth-order fluxes, same theta and alpha.
+    (P phi)[i,j] = cc*phi[i,j] + cw*phi[i-1,j] + ce*phi[i+1,j] + cs*phi[i,j-1] + cn*phi[i,j+1], with the neighbours wrapping around as np.roll does in first_order() (for noflux BCs u and v are zero on the walls, so the wrapped weights are zero).
+    cc >= 1, the other weights are <= 0 and the volume-weighted column sums are 1 (conservative), so P is an M-matrix and always invertible."""
+    u = fields.u[config.store_all_timesteps*it] # at [i-1/2,j]
+    v = fields.v[config.store_all_timesteps*it] # at [i,j-1/2]
+    tau = config.dt*alpha
+
+    Fp, Fm = thetafc*np.maximum(0., u), thetafc*np.minimum(0., u) # at [i-1/2,j], theta times the positive and negative parts of u
+    Gp, Gm = thetacf*np.maximum(0., v), thetacf*np.minimum(0., v) # at [i,j-1/2], theta times the positive and negative parts of v
+
+    cc = 1. + tau*(np.roll(Fp,-1,0) - Fm)/fields.dxcc + tau*(np.roll(Gp,-1,1) - Gm)/fields.dycc # at [i,j], weight of phi[i,j]: outflow through each of its four faces
+    cw = -tau*Fp/fields.dxcc # at [i,j], weight of phi[i-1,j]: inflow through [i-1/2,j] (u > 0)
+    ce = tau*np.roll(Fm,-1,0)/fields.dxcc # at [i,j], weight of phi[i+1,j]: inflow through [i+1/2,j] (u < 0)
+    cs = -tau*Gp/fields.dycc # at [i,j], weight of phi[i,j-1]: inflow through [i,j-1/2] (v > 0)
+    cn = tau*np.roll(Gm,-1,1)/fields.dycc # at [i,j], weight of phi[i,j+1]: inflow through [i,j+1/2] (v < 0)
+
+    return cc, cw, ce, cs, cn
+
+
+# Sparse matrix from the five-point coefficients of upwind_coeffs_adhimex(), for the 'upwind_lu' preconditioner.
+def upwind_matrix_sparse(cc, cw, ce, cs, cn):
+    """Sparse (CSC) matrix of (P phi)[i,j] = cc*phi[i,j] + cw*phi[i-1,j] + ce*phi[i+1,j] + cs*phi[i,j-1] + cn*phi[i,j+1] (periodic wrap-around). Rows and columns are numbered as in phi.ravel()."""
+    nx, ny = np.shape(cc)
+    idx = np.arange(nx*ny).reshape(nx, ny) # number of cell [i,j] in phi.ravel(); rolling it as phi is rolled in first_order() gives the number of each neighbour, wrap-around included
+    rows = np.tile(idx.ravel(), 5)
+    cols = np.concatenate([idx.ravel(), np.roll(idx,1,0).ravel(), np.roll(idx,-1,0).ravel(), np.roll(idx,1,1).ravel(), np.roll(idx,-1,1).ravel()]) # [i,j], [i-1,j], [i+1,j], [i,j-1], [i,j+1]
+    vals = np.concatenate([cc.ravel(), cw.ravel(), ce.ravel(), cs.ravel(), cn.ravel()])
+    P = sps.csc_matrix((vals, (rows, cols)), shape=(nx*ny, nx*ny)) # repeated (row, column) pairs (only if nx or ny <= 2) are summed
+    P.eliminate_zeros() # with upwinding, one of the two weights across each face is zero; if they stay stored, splu fills them in and factorises about 5 times slower
+    return P
+
+
+# Upwind (first-order) preconditioner for the implicit AdHImEx solve, used in adhimex() when config.preconditioner is 'upwind_lu' or 'upwind_sgs'.
+def precon_upwind_adhimex(config, fields, it, thetafc, thetacf, alpha):
+    """Returns a function r -> z with z = P^-1 r ('upwind_lu') or an approximation of it ('upwind_sgs'), where P is the first-order (upwind) matrix with the same theta and alpha as the implicit matrix (see upwind_coeffs_adhimex()).
+    Called once per solve; the returned function is applied in every GMRES iteration.
+    'upwind_lu': exact to rounding, by a sparse LU factorisation of P (scipy.sparse.linalg.splu), done here once per solve. P^-1 conserves mass as P does, so GMRES keeps the mass to rounding.
+    'upwind_sgs': config.sgs_iterations iterations of symmetric Gauss-Seidel on P z = r, starting from z = 0 (sv.sgs_5point()). Approximate, so (as with 'jacobi') the mass is only kept to about the solver tolerance: changes of 6e-9 to 3e-7 relative in tests with tolerance 1e-6."""
+    coeffs = upwind_coeffs_adhimex(config, fields, it, thetafc, thetacf, alpha)
+    if config.preconditioner == 'upwind_lu':
+        lu = spla.splu(upwind_matrix_sparse(*coeffs))
+        return lambda r: lu.solve(r.ravel()).reshape(r.shape) # at [i,j]
+    elif config.preconditioner == 'upwind_sgs':
+        return lambda r: sv.sgs_5point(r, *coeffs, config.sgs_iterations) # at [i,j]
+    else:
+        raise ValueError(f"precon_upwind_adhimex() is for preconditioner 'upwind_lu' or 'upwind_sgs', not '{config.preconditioner}'.")
 
 
 def adhimex_ncp(config, fields, it, **kwargs):

@@ -47,7 +47,8 @@ class Config():
 
     solver: str = 'gmresm' #gcrk or gmresm --- both matrixfree (gmresm kinda)
     tolerance_solver_scheme: float = 1e-6
-    preconditioner: str = 'jacobi' # preconditioner for the implicit solve in adhimex(), passed to the solver as precon: 'none' (solver called without precon, e.g. gmresm), 'jacobi', 'upwind_lu' (exact sparse LU of the first-order upwind matrix) or 'upwind_sgs' (symmetric Gauss-Seidel on that matrix). Other than 'none' it needs a solver that takes precon: gmresm_precon (right preconditioning) or gmresm_scipy_precon (SciPy, using left preconditioning).
+    preconditioner: str = 'none' # preconditioner for the implicit solve in adhimex(), passed to the solver as precon: 'none' (solver called without precon, e.g. gmresm), 'jacobi', 'upwind_lu' (exact sparse LU of the first-order upwind matrix) or 'upwind_sgs' (symmetric Gauss-Seidel on that matrix). Other than 'none' it needs a solver that takes precon: gmresm_precon (right preconditioning) or gmresm_scipy_precon (SciPy, using left preconditioning).
+    sgs_iterations: int = 1 # symmetric Gauss-Seidel iterations (each a forward and a backward sweep) per application of the 'upwind_sgs' preconditioner
     constant_tracer: float = 1.
     constant_u: float = 1.
     constant_v: float = 1.
@@ -103,6 +104,11 @@ class Config():
         if self.preconditioner != 'none' and (self.thirdordermatrix == True or self.firstordermatrix == True):
             print(f"Abort: preconditioner set up to work with fifth-order in space for the matrix, but thirdordermatrix or firstordermatrix is set to True. Please set both thirdordermatrix and firstordermatrix to False.")
             exit()
+
+        if self.preconditioner == 'upwind_sgs' and self.sgs_iterations < 1: # zero iterations for SGS would give a zero preconditioner
+            print('Abort: sgs_iterations must be at least 1.')
+            exit()
+
     @classmethod
     def from_file(cls, file):
         """

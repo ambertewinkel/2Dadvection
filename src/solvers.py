@@ -3,6 +3,8 @@ import logging
 import warnings
 from scipy.sparse.linalg import gmres as spla_gmres
 from scipy.sparse.linalg import LinearOperator
+from numba import njit # compiled sweeps for the symmetric Gauss-Seidel preconditioner sgs_5point() below
+from src.jit import jitflags # same numba settings as in src/grid.py
 
 
 def gcrk(A, b, x, kiter=200, jiter=4, tolerance=1e-6):
@@ -168,7 +170,100 @@ def gmresm(A, b, x, no_restarts=200, m=4, tolerance=1e-6, iterations_convergence
     return x
 
 
-def gmresm(A, b, x, no_restarts=200, m=4, tolerance=1e-6, iterations_convergence=np.zeros(10), it=0):
+
+#################!!! dim1 = 0 
+# and then later on:
+#################!!! dim1 = (dim1 + 1) % 2 # switch dimension for next call
+
+
+
+
+
+# do separately inside gmresm_precon_upwind
+#################!!! dim2 = (dim1 + 1) % 2 # second dimension
+
+
+
+#flag_array_x_out = ... # array of ones and zeros that flags whether a face is going out for a certain cell or not for x
+
+#flag_array_y_out = ... # array of ones and zeros that flags whether a face is going out for a certain cell or not for y
+
+#flag_array_outdim1 = ... # set to either x or y # array of ones and zeros that flags whether a face is going out for a certain cell or not for dim1
+
+#flag_array_outdim2 = ... # set to either x or y # array of ones and zeros that flags whether a face is going out for a certain cell or not for dim2
+
+# how does it work with copying anew or just pointing towards a new storage location? I.e. if I want to swap whether I am pointing to x or y for dim1, etc. (locals variable??) how to best send through the right dim1 and dim2s?
+
+#nout_x = # 2D field with out facing cells in x direction for each cell
+
+#nout_y =  # 2D field with out facing cells in y direction for each cell
+
+#nout_dim1 =  # are these actually necessary?
+#nout_dim2 =  # are these actually necessary?
+
+# Should be able to reuse this, needs rewriting down the line
+# Calculate out division factors in x and y directions separately (would be together if unsplit)
+
+#################!!! 
+#################!!! 
+#################!!! divider_x_thetac = np.ones(np.shape(x)) # next: add the C thetac factors for each outward face of a cell in the x direction (for each of these four)
+#################!!! divider_y_thetac = np.ones(np.shape(x)) #
+#################!!! 
+#################!!! divider_x_thetaf = np.ones(np.shape(x)) # !!! check if axis is correct way around (also for dim2). This should be an array of the length in the dim1 direction
+#################!!! divider_y_thetaf = np.ones(np.shape(x)) #
+#################!!! 
+#################!!! 
+#################!!! # and then dim1 should always be the thetac version, dim2 should always be the thetaf version. But x and y directions change each precon application
+#################!!! divider_dim1 = ... # set to the right one
+#################!!! divider_dim2 = ... # set to the right one 
+#################!!! 
+#################!!! 
+#################!!! 
+#################!!! 
+#################!!! i_start_arr_dim1 = np.take(np.where(ninIm_dim1 == 0), 0, axis=dim1) # !!! check if I am using the right axis # !!! and np where returns the actual indices here no? # I can take this out of this function!
+#################!!! 
+#################!!! i_start_arr_dim2 = np.take(np.where(ninIm_dim2 == 0), 0, axis=dim2) # !!! check if I am using the right axis # !!! and np where returns the actual indices here no? # I can take this out of this function!
+#################!!! 
+#################!!! #ndim1, ndim2: number of cells in either dimension (nx or ny basically)
+#################!!! 
+#################!!! 
+
+def precon_upwind_dimsplit(v, prev, Ctheta_first_c_jm0p5, Ctheta_first_c_jp0p5, Ctheta_first_f, dim1, dim2, divider_dim1, divider_dim2, i_start_arr_dim1, i_start_arr_dim2, ndim1, ndim2):
+    """Dimensionally split upwind (i.e., tridiagonal) preconditioner, using sweeps to solve the tridiagonal matrix in each direction separately.
+    dim = 0 if x first, dim = 1 if y first. This switching dimensions and advective vs conservative form for first and second dimension matches what they do for MACHO splitting I think (LLM96).
+    
+    Ctheta_first: C multiplied by theta for upwind (dependent on div or nondiv winds (what about the 1D part and it essentially always being div then??? but Idk if this quite applies here, as ultimately we are solving the 2D system)). For now, choose div wind setting. Could be changed in future (e.g. especially also when anisotropic testing happens perhaps)."""
+
+    z = v.copy() # does the explicit part # v is the RHS, in terms of 'AdImEx upwind' essentially the already calculated RHS
+
+    # Do first dimension (advective form, nonconservative)
+    z /= 1. + divider_dim1[..., np.newaxis] # !!! check how this works with the dimensions - what the ..., np.newaxis does - ensure dims are correct
+    # - Sweep in positive direction
+    for i in range(i_start_arr_dim1, (i_start_arr_dim1 + ndim1)%ndim1): # loop over the first dimension (dim1)
+        z[i] += max(0., Ctheta_first_c_jm0p5[i])*z[i-1]/(1. + divider_dim1[i]) # update z[i] based on z[i-1] in the dim1 direction (always dividing out by divider) # !!! I need to get flux setup correct, face flux areas etc and volume divisions etc etc etc ... The handwritten notes maths is very basic # !!! also, I need to not write this as z[i] etc nor for divider or Ctheta as it can be in either dimension!!! [i,:] or [:,i]
+    # - Sweep in negative direction, dividing out
+    for i in range((i_start_arr_dim1 + ndim1)%ndim1, i_start_arr_dim1, -1): # loop over the first dimension (dim1) in reverse # !!! check whether I am covering all the right indices or whether I do not quite have the +1 or -1 correct here (start and stop criteria etc)
+        z[i] += -min(0., Ctheta_first_c_jp0p5[i])*z[i+1]/(1. + divider_dim1[i]) # update z[i] based on z[i+1] in the dim1 direction (always dividing out by divider) # !!! I need to get flux setup correct, face flux areas etc and volume divisions etc etc etc ... The handwritten notes maths is very basic # !!! also, I need to not write this as z[i] etc nor for divider or Ctheta as it can be in either dimension!!! [i,:] or [:,i]
+
+    ########## - Divide by out factor for first dimension (advective form) # based on theta at centres (but C at faces) (but theta will need to be put on the cell faces with the max!!!)
+    #########z /= divider_dim1[..., np.newaxis] # !!! check how this works with the dimensions - what the ..., np.newaxis does - ensure dims are correct
+
+    # Do second dimension (flux form, conservative)
+    z /= 1. + divider_dim2[..., np.newaxis] # !!! check how this works with the dimensions - what the ..., np.newaxis does - ensure dims are correct
+    # - Sweep in positive direction
+    for i in range(i_start_arr_dim2, (i_start_arr_dim2 + ndim2)%ndim2): # loop over the second dimension (dim2)
+        z[i] += max(0., Ctheta_first_f[i])*z[i-1]/(1. + divider_dim2[i]) # update z[i] based on z[i-1] in the dim2 direction (always dividing out by divider) # !!! I need to get flux setup correct, face flux areas etc and volume divisions etc etc etc ... The handwritten notes maths is very basic # !!! also, I need to not write this as z[i] etc nor for divider or Ctheta as it can be in either dimension!!! [i,:] or [:,i]
+    # - Sweep in negative direction, dividing out
+    for i in range((i_start_arr_dim2 + ndim2)%ndim2, i_start_arr_dim2, -1): # loop over the second dimension (dim2) in reverse # !!! check whether I am covering all the right indices or whether I do not quite have the +1 or -1 correct here (start and stop criteria etc)
+        z[i] += -min(0., Ctheta_first_f[i+1])*z[i+1]/(1. + divider_dim2[i]) # update z[i] based on z[i+1] in the dim2 direction (always dividing out by divider) # !!! I need to get flux setup correct, face flux areas etc and volume divisions etc etc etc ... The handwritten notes maths is very basic # !!! also, I need to not write this as z[i] etc nor for divider or Ctheta as it can be in either dimension!!! [i,:] or [:,i]
+
+    ########### - Divide by out factor for second dimension (conservative form) # based on theta and C at faces
+    ##########z /= divider_dim2[..., np.newaxis]  # !!! check how this works with the dimensions - what the ..., np.newaxis does - ensure dims are correct
+
+    return z
+
+# !!!!!!!!!! actually still just GMRESM
+def gmresm_precon_upwind(A, b, x, no_restarts=200, m=4, tolerance=1e-6, iterations_convergence=np.zeros(10), it=0):
     """
     Matrixfree solution of linear Ax=b system using GMRES(m) method. (matrixfree through a function that computes Ax with def A(x))).
     Semi-optimised version (i.e., implemented QR factorisation/least squares minimisation in Saad and Schultz 1986 p.860-862, but not the last step part).
@@ -284,6 +379,44 @@ def gmresm(A, b, x, no_restarts=200, m=4, tolerance=1e-6, iterations_convergence
 
     #print('no_iters, residual, reltol:', no_iters, residual, reltol)
     return x
+
+
+
+# Symmetric Gauss-Seidel (SGS) for a five-point matrix, used as the 'upwind_sgs' preconditioner in adhimex() (schemes.py) with the first-order upwind coefficients from upwind_coeffs_adhimex().
+# A compiled loop because the built-in route, SciPy's spsolve_triangular with tril/triu of the sparse matrix, gave the same z but cost about 3 times a full sparse LU solve per SGS iteration (per-call overhead).
+# The explicit signature makes numba compile it (or load it from its cache) when solvers.py is imported, not during the first time step.
+@njit('float64[:,:](float64[:,:], float64[:,:], float64[:,:], float64[:,:], float64[:,:], float64[:,:], int64)', **jitflags)
+def sgs_5point(r, cc, cw, ce, cs, cn, nit):
+    """
+    Approximate solution of P z = r by nit iterations of symmetric Gauss-Seidel, starting from z = 0, for the five-point matrix
+    (P z)[i,j] = cc*z[i,j] + cw*z[i-1,j] + ce*z[i+1,j] + cs*z[i,j-1] + cn*z[i,j+1], with the neighbours wrapping around periodically (as np.roll).
+    Each iteration is a forward sweep over the cells in the order of z.ravel() (i, then j, increasing) followed by a backward sweep (decreasing), updating z[i,j] in place from the latest values of its neighbours.
+    For a fixed nit, z = M^-1 r with a fixed matrix M, so it can be used as a (right) preconditioner in standard GMRES.
+    --- IN ---
+    r: 2D field, right-hand side
+    cc, cw, ce, cs, cn: 2D fields, weights of z[i,j], z[i-1,j], z[i+1,j], z[i,j-1], z[i,j+1] in row [i,j] (cc nonzero)
+    nit: number of SGS iterations (each one forward and one backward sweep)
+    --- OUT ---
+    z: 2D field, approximation of P^-1 r
+    """
+    nx, ny = r.shape
+    z = np.zeros_like(r)
+    for isgs in range(nit):
+        for i in range(nx): # forward sweep
+            im = i - 1 if i > 0 else nx - 1
+            ip = i + 1 if i < nx - 1 else 0
+            for j in range(ny):
+                jm = j - 1 if j > 0 else ny - 1
+                jp = j + 1 if j < ny - 1 else 0
+                z[i,j] = (r[i,j] - cw[i,j]*z[im,j] - ce[i,j]*z[ip,j] - cs[i,j]*z[i,jm] - cn[i,j]*z[i,jp])/cc[i,j]
+        for i in range(nx - 1, -1, -1): # backward sweep
+            im = i - 1 if i > 0 else nx - 1
+            ip = i + 1 if i < nx - 1 else 0
+            for j in range(ny - 1, -1, -1):
+                jm = j - 1 if j > 0 else ny - 1
+                jp = j + 1 if j < ny - 1 else 0
+                z[i,j] = (r[i,j] - cw[i,j]*z[im,j] - ce[i,j]*z[ip,j] - cs[i,j]*z[i,jm] - cn[i,j]*z[i,jp])/cc[i,j]
+    return z
 
 
 def gmresm_precon(A, b, x, no_restarts=200, m=4, tolerance=1e-6, iterations_convergence=np.zeros(10), it=0, precon=None):
@@ -556,3 +689,153 @@ def gmresm_scipy_precon(A, b, x, no_restarts=200, m=4, tolerance=1e-6, iteration
     return x
 
 
+# Claude 07-12-2026: new block (sgs_matrixfree() and its compiled helpers): a matrix-free symmetric Gauss-Seidel (SGS) solver for the first-order upwind matrix of AdLImHEx (also AdImEx upwind). Choose it with solver: sgs_matrixfree in the config.
+# Matrix-free: no matrix entries or coefficient fields are stored. Gauss-Seidel needs the diagonal and the neighbour weights of each row of A, which the function A(x) alone does not give,
+# so they are recomputed at every cell visit from the same inputs as adimex_upwind_matrix_func() in schemes.py (u, v, thetafc, thetacf, dt*cEx, dxcc, dycc), which sgs_matrixfree() reads from A.keywords.
+#from numba import njit # Claude 07-12-2026: imported here as well, so that this block does not depend on the imports at the top of the file
+#from src.jit import jitflags # Claude 07-12-2026: same numba settings as in src/grid.py
+
+
+@njit(**jitflags)
+def _sgs_matrixfree_row(x, u, v, wfc, wcf, dxcc, dycc, tau, i, j, im, ip, jm, jp):
+    """
+    Row [i,j] of the first-order upwind matrix A x = x - tau*fluxdiv_first(x, wfc, wcf) (adimex_upwind_matrix_func in schemes.py), computed from the velocities and weights at the four faces of cell [i,j].
+    Returns diag and nb, with (A x)[i,j] = diag*x[i,j] - nb: diag is 1 plus the outflow weights, nb the inflow weights times the upwind neighbours in x.
+    im, ip, jm, jp: indices of the neighbours [i-1,j], [i+1,j], [i,j-1], [i,j+1], wrapping around as np.roll does.
+    """
+    # tau times the weights of the first-order fluxes through the four faces of the cell, as in fluxdiv_first()
+    fw_p = tau*wfc[i,j]*max(u[i,j], 0.) # at [i-1/2,j], weight of x[i-1,j] (inflow if u > 0)
+    fw_m = tau*wfc[i,j]*min(u[i,j], 0.) # at [i-1/2,j], weight of x[i,j] (outflow if u < 0)
+    fe_p = tau*wfc[ip,j]*max(u[ip,j], 0.) # at [i+1/2,j], weight of x[i,j] (outflow if u > 0)
+    fe_m = tau*wfc[ip,j]*min(u[ip,j], 0.) # at [i+1/2,j], weight of x[i+1,j] (inflow if u < 0)
+    fs_p = tau*wcf[i,j]*max(v[i,j], 0.) # at [i,j-1/2], weight of x[i,j-1] (inflow if v > 0)
+    fs_m = tau*wcf[i,j]*min(v[i,j], 0.) # at [i,j-1/2], weight of x[i,j] (outflow if v < 0)
+    fn_p = tau*wcf[i,jp]*max(v[i,jp], 0.) # at [i,j+1/2], weight of x[i,j] (outflow if v > 0)
+    fn_m = tau*wcf[i,jp]*min(v[i,jp], 0.) # at [i,j+1/2], weight of x[i,j+1] (inflow if v < 0)
+
+    diag = 1. + (fe_p - fw_m)/dxcc[i,j] + (fn_p - fs_m)/dycc[i,j] # at [i,j]
+    nb = (fw_p*x[im,j] - fe_m*x[ip,j])/dxcc[i,j] + (fs_p*x[i,jm] - fn_m*x[i,jp])/dycc[i,j] # at [i,j]
+    return diag, nb
+
+
+# The explicit signatures make numba compile these two (or load them from its cache) when solvers.py is imported, not during the first time step.
+@njit('void(float64[:,::1], float64[:,::1], float64[:,::1], float64[:,::1], float64[:,::1], float64[:,::1], float64[:,::1], float64[:,::1], float64, int64)', **jitflags)
+def sgs_matrixfree_sweeps(x, b, u, v, wfc, wcf, dxcc, dycc, tau, nsweeps):
+    """
+    nsweeps symmetric Gauss-Seidel iterations for A x = b, in place on x, with A the first-order upwind matrix A x = x - tau*fluxdiv_first(x, wfc, wcf) (adimex_upwind_matrix_func in schemes.py).
+    Matrix-free: the row of each cell is recomputed from u, v, wfc, wcf, dxcc and dycc when the cell is visited (_sgs_matrixfree_row()).
+    Each iteration is a forward sweep over the cells in the order of x.ravel() (i, then j, increasing) followed by a backward sweep (decreasing), setting x[i,j] = (b[i,j] + nb)/diag from the latest values of its neighbours.
+    --- IN ---
+    x: 2D field, initial guess, overwritten with the result
+    b: 2D field, rhs of equation
+    u, v: velocities at [i-1/2,j] and [i,j-1/2]
+    wfc, wcf: implicit weights at [i-1/2,j] and [i,j-1/2] (alpha*beta for AdLImHEx, theta for AdImEx upwind)
+    dxcc, dycc: grid spacings at [i,j]
+    tau: dt*cEx
+    nsweeps: number of SGS iterations (each one forward and one backward sweep)
+    """
+    nx, ny = x.shape
+    for isweep in range(nsweeps):
+        for i in range(nx): # forward sweep
+            im = i - 1 if i > 0 else nx - 1
+            ip = i + 1 if i < nx - 1 else 0
+            for j in range(ny):
+                jm = j - 1 if j > 0 else ny - 1
+                jp = j + 1 if j < ny - 1 else 0
+                diag, nb = _sgs_matrixfree_row(x, u, v, wfc, wcf, dxcc, dycc, tau, i, j, im, ip, jm, jp)
+                x[i,j] = (b[i,j] + nb)/diag
+        for i in range(nx - 1, -1, -1): # backward sweep
+            im = i - 1 if i > 0 else nx - 1
+            ip = i + 1 if i < nx - 1 else 0
+            for j in range(ny - 1, -1, -1):
+                jm = j - 1 if j > 0 else ny - 1
+                jp = j + 1 if j < ny - 1 else 0
+                diag, nb = _sgs_matrixfree_row(x, u, v, wfc, wcf, dxcc, dycc, tau, i, j, im, ip, jm, jp)
+                x[i,j] = (b[i,j] + nb)/diag
+
+
+@njit('float64(float64[:,::1], float64[:,::1], float64[:,::1], float64[:,::1], float64[:,::1], float64[:,::1], float64[:,::1], float64[:,::1], float64[:,::1], float64)', **jitflags)
+def sgs_matrixfree_residual(r, x, b, u, v, wfc, wcf, dxcc, dycc, tau):
+    """
+    Residual r = b - A x (written into r) for the first-order upwind matrix of sgs_matrixfree_sweeps(), matrix-free in the same way. Returns ||r||_2.
+    """
+    nx, ny = x.shape
+    rr = 0.
+    for i in range(nx):
+        im = i - 1 if i > 0 else nx - 1
+        ip = i + 1 if i < nx - 1 else 0
+        for j in range(ny):
+            jm = j - 1 if j > 0 else ny - 1
+            jp = j + 1 if j < ny - 1 else 0
+            diag, nb = _sgs_matrixfree_row(x, u, v, wfc, wcf, dxcc, dycc, tau, i, j, im, ip, jm, jp)
+            r[i,j] = b[i,j] - diag*x[i,j] + nb
+            rr += r[i,j]*r[i,j]
+    return np.sqrt(rr)
+
+
+def sgs_matrixfree(A, b, x, no_restarts=200, m=4, tolerance=1e-6, iterations_convergence=np.zeros(10), it=0, conservative=True):
+    """
+    Matrix-free solution of linear Ax=b system using symmetric Gauss-Seidel (SGS) iterations, for the first-order upwind matrix of AdLImHEx (and AdImEx upwind):
+    A = partial(adimex_upwind_matrix_func, ...) from schemes.py, i.e. A x = x - dt*cEx*fluxdiv_first(x, thetafc, thetacf).
+    Gauss-Seidel needs the diagonal and the neighbour weights of every row of A, which the function A(x) alone does not give. They are recomputed in every sweep from the
+    inputs of that matrix function, taken from A.keywords: fields.u, fields.v, thetafc, thetacf (alpha*beta for AdLImHEx), config.dt*cEx, fields.dxcc and fields.dycc. No matrix is stored.
+    Same arguments and convergence test as gmresm(), so that it can be chosen with solver: sgs_matrixfree in the config: it stops when ||b - A x|| <= tolerance*||b||.
+    no_restarts*m is the maximum number of SGS iterations (800 with the values used in schemes.py, the maximum number of iterations of gmresm()).
+    iterations_convergence[it] counts SGS iterations (each a forward and a backward sweep) when converged, as gmresm() counts its iterations.
+    conservative: SGS iterates only have the mass of b (the sum of b*dxcc*dycc) once fully converged, so plain SGS changes the mass by about the tolerance
+    (GMRES does not: when the initial guess has the mass of b, as field_prev in adlimhex(), all its updates have zero sum).
+    With conservative=True (default), the solution returned is x + (b - A x) = b + dt*cEx*fluxdiv_first(x, thetafc, thetacf), the flux form, which has the mass of b to rounding error.
+    Its residual is r - A r (r = b - A x), and that is what has to meet the tolerance, which can take an extra iteration.
+    --- IN ---
+    A: functools.partial of adimex_upwind_matrix_func (schemes.py); any other A raises a ValueError
+    b: 2D field, rhs of equation
+    x: 2D field, initial guess for solution
+    conservative: return the flux form x + (b - A x) (see above); False for plain SGS
+    --- OUT ---
+    x : converged (or cut short) solution
+    """
+    if getattr(getattr(A, 'func', None), '__name__', None) != 'adimex_upwind_matrix_func':
+        raise ValueError('sgs_matrixfree only solves the first-order upwind matrix of AdLImHEx and AdImEx upwind (A = partial(adimex_upwind_matrix_func, ...)), because it computes the coefficients of each row from the inputs of that matrix function.')
+
+    # Inputs of the matrix function (the same arrays, not copies, as long as they are C-contiguous)
+    config, fields = A.keywords['config'], A.keywords['fields']
+    k = config.store_all_timesteps*A.keywords['it']
+    u = np.ascontiguousarray(fields.u[k], dtype=np.float64) # at [i-1/2,j]
+    v = np.ascontiguousarray(fields.v[k], dtype=np.float64) # at [i,j-1/2]
+    wfc = np.ascontiguousarray(A.keywords['thetafc'], dtype=np.float64) # at [i-1/2,j]
+    wcf = np.ascontiguousarray(A.keywords['thetacf'], dtype=np.float64) # at [i,j-1/2]
+    dxcc = np.ascontiguousarray(fields.dxcc, dtype=np.float64) # at [i,j]
+    dycc = np.ascontiguousarray(fields.dycc, dtype=np.float64) # at [i,j]
+    tau = config.dt*A.keywords.get('cEx', 1.) # cEx is 1. by default in adimex_upwind_matrix_func (AdImEx upwind does not set it)
+
+    b = np.ascontiguousarray(b, dtype=np.float64)
+    x = np.array(x, dtype=np.float64, order='C') # copy, updated in place by the sweeps
+    r = np.zeros_like(x) # b - A x
+    rc = np.zeros_like(x) # r - A r, the residual of x + r (conservative only)
+
+    reltol = tolerance * np.linalg.norm(b) # relative tolerance, as in gmresm()
+    no_iters = 0
+    while True:
+        residual = sgs_matrixfree_residual(r, x, b, u, v, wfc, wcf, dxcc, dycc, tau)
+        if conservative and residual <= reltol:
+            residual = sgs_matrixfree_residual(rc, r, r, u, v, wfc, wcf, dxcc, dycc, tau) # residual of x + r (only checked once x itself has converged)
+        if residual <= reltol or no_iters == no_restarts*m:
+            break
+        sgs_matrixfree_sweeps(x, b, u, v, wfc, wcf, dxcc, dycc, tau, 1)
+        no_iters += 1
+
+    if conservative:
+        x += r # x + (b - A x) = b + dt*cEx*fluxdiv_first(x, thetafc, thetacf), so that mass is conserved to rounding
+
+    if residual <= reltol:
+        if iterations_convergence is not None:
+            iterations_convergence[it] += no_iters
+    else:
+        if conservative: # residual of the x returned
+            residual = sgs_matrixfree_residual(rc, x, b, u, v, wfc, wcf, dxcc, dycc, tau)
+        print(f'SGS did not converge within the given iterations ({no_restarts*m}). Final residual: {residual}, relative tolerance: {reltol}')
+
+    return x
+
+
+# !!! check conservation - ensure it is not some sort of mass fixer!
