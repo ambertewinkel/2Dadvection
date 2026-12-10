@@ -519,3 +519,40 @@ def gmresm_scipy(A, b, x, no_restarts=200, m=4, tolerance=1e-6, iterations_conve
         print(f'SciPy GMRES(m) did not converge within the given iterations (ktotal,jtotal={no_restarts},{m}). Final residual: {residual}, relative tolerance: {reltol}')
 
     return x
+
+
+def gmresm_scipy_precon(A, b, x, no_restarts=200, m=4, tolerance=1e-6, iterations_convergence=np.zeros(10), it=0, precon=None):
+    """
+    Matrixfree solution of linear Ax=b system using the SciPy implementation of GMRES(m) (scipy.sparse.linalg.gmres), with the same settings as gmresm(): restart length m, at most no_restarts restarts, no preconditioner, and convergence when ||b - Ax|| <= tolerance*||b||.
+    A acts on fields with the shape of b (e.g. 2D), while SciPy works with 1D vectors. A is therefore wrapped in a LinearOperator that reshapes each vector to the shape of b, applies A, and flattens the result. b and x are flattened for SciPy and the solution is reshaped back.
+    --- IN ---
+    A: function to implement the A matrix (takes and returns a field with the shape of b)
+    b: field, rhs of equation
+    x: field, initial guess for solution
+    --- OUT ---
+    x : converged (or cut short) solution, with the shape of b
+    """
+    shape, N = np.shape(b), np.size(b)
+    A_linop = LinearOperator((N, N), matvec=lambda v: A(v.reshape(shape)).ravel(), dtype=np.float64) # giving the dtype avoids SciPy calling A once just to determine it
+    precon_linop = LinearOperator((N, N), matvec=lambda v: precon(v.reshape(shape)).ravel(), dtype=np.float64) # giving the dtype avoids SciPy calling A once just to determine it
+
+    no_iters = [0] # number of inner iterations summed over all restarts, as no_iters in gmresm() (a list so that count_iters can update it)
+    def count_iters(_):
+        no_iters[0] += 1
+
+    # rtol=tolerance with atol=0. gives the convergence test of gmresm(): ||b - Ax|| <= tolerance*||b||.
+    # callback_type='pr_norm' calls count_iters once per inner iteration and keeps maxiter as the number of restarts. (Without it, SciPy falls back to 'legacy', where maxiter counts inner iterations instead.) # from scipy docs: left preconditioning is used, and the preconditioned residual is minimized. However, the final convergence is tested with respect to the b - A @ x residual.
+    x_flat, exitCode = spla_gmres(A_linop, np.ravel(b), x0=np.ravel(x), rtol=tolerance, atol=0., restart=m, maxiter=no_restarts, callback=count_iters, callback_type='pr_norm', M=precon_linop)
+    x = x_flat.reshape(shape)
+
+    if exitCode == 0:
+        if iterations_convergence is not None:
+            iterations_convergence[it] += no_iters[0]
+    else:
+        residual = np.linalg.norm(b - A(x))
+        reltol = tolerance * np.linalg.norm(b)
+        print(f'SciPy GMRES(m) did not converge within the given iterations (ktotal,jtotal={no_restarts},{m}). Final residual: {residual}, relative tolerance: {reltol}')
+
+    return x
+
+
