@@ -434,6 +434,57 @@ def adhimex_matrix_func(phi, config, fields, it, thetafc, thetacf, alpha):
         return phi - config.dt*alpha*fluxdiv(fields, *fifth_order(config, fields, it, phi), thetafc, thetacf) # at [i,j]
 
 
+# Buggy and now commented out. It returned 1/(D*phi) (nonlinear in phi, and huge wherever phi is near zero) instead of D^-1*phi, and its D was not the diagonal of the matrix (see fifth_order_diag below) as was intended. Replaced by diag_adhimex_fifth() below and the Jacobi lambda in adhimex().
+#def precon_diag_adhimex_func(phi, config, fields, it, thetafc, thetacf, alpha):
+#    """Diagonal (Jacobi) preconditioner function for the implicit part of the AdHImEx scheme. Assumes fifth order spatial discretisation."""
+#    return 1./(phi - config.dt*alpha*fluxdiv(fields, *fifth_order_diag(config, fields, it, phi), thetafc, thetacf) + 1e-12) # at [i,j]
+
+
+# Buggy and now commented out. fluxdiv() takes the flux through the right face [i+1/2,j] from np.roll(flx,-1,0), which here is coef(u[i+1,j])*phi[i+1,j]: that picks up the neighbour phi[i+1,j] (and phi[i,j+1] in y) with that neighbour's weights (9/20 if u>0, 47/60 if u<0), instead of phi[i,j] with weights 47/60 if u>0 and 9/20 if u<0.
+#def fifth_order_diag(config, fields, it, phi):
+#    """Fifth-order spatial discretisation - picking out the diagonal elements for the preconditioner."""
+    
+    #phi_BS_fc = 9./20.*phi  # backward in space (upwind if u>0) flux at face in x direction
+    #phi_FS_fc = 47./60.*phi # forward in space (upwind if u<0) flux at face in x direction
+    #phi_BS_cf = 9./20.*phi  # backward in space (upwind if v>0) flux at face in y direction
+    #phi_FS_cf = 47./60.*phi # forward in space (upwind if v<0) flux at face in y direction
+
+    #flxfc = np.maximum(0., fields.u[config.store_all_timesteps*it]) * phi_BS_fc + np.minimum(0., fields.u[config.store_all_timesteps*it]) * phi_FS_fc # at [i-1/2,j]
+    #flxcf = np.maximum(0., fields.v[config.store_all_timesteps*it]) * phi_BS_cf + np.minimum(0., fields.v[config.store_all_timesteps*it]) * phi_FS_cf # at [i,j-1/2]
+    
+#    flxfc = np.maximum(0., fields.u[config.store_all_timesteps*it]) * 9./20.*phi + np.minimum(0., fields.u[config.store_all_timesteps*it]) * 47./60.*phi # at [i-1/2,j]
+#    flxcf = np.maximum(0., fields.v[config.store_all_timesteps*it]) * 9./20.*phi + np.minimum(0., fields.v[config.store_all_timesteps*it]) * 47./60.*phi # at [i,j-1/2]
+#
+#    return flxfc, flxcf
+
+
+# Replaces precon_diag_adhimex_func and fifth_order_diag above. It returns the diagonal of the implicit matrix; the Jacobi preconditioner in adhimex() divides by it. Checked (Claude) against np.diag of the matrix assembled from adhimex_matrix_func (periodic and noflux BCs).
+def diag_adhimex_fifth(config, fields, it, thetafc, thetacf, alpha):
+    """Diagonal of the fifth-order AdHImEx implicit matrix phi - dt*alpha*fluxdiv(fifth_order(phi), thetafc, thetacf), for the Jacobi (diagonal) preconditioner.
+    Assumes fifth-order spatial discretisation, so not valid with thirdordermatrix or firstordermatrix."""
+    u = fields.u[config.store_all_timesteps*it] # at [i-1/2,j]
+    v = fields.v[config.store_all_timesteps*it] # at [i,j-1/2]
+
+    # Weight (times theta) of the cells either side of a face in the fifth-order face value: 9/20 if downwind, 47/60 if upwind (cell sits on LEFT vs RIGHT side of the face)
+    wfc_right = thetafc*(9./20.*np.maximum(0., u) + 47./60.*np.minimum(0., u)) # weight of phi[i,j] at [i-1/2,j]
+    wfc_left = thetafc*(47./60.*np.maximum(0., u) + 9./20.*np.minimum(0., u)) # weight of phi[i-1,j] at [i-1/2,j]
+    wcf_top = thetacf*(9./20.*np.maximum(0., v) + 47./60.*np.minimum(0., v)) # weight of phi[i,j] at [i,j-1/2]
+    wcf_bottom = thetacf*(47./60.*np.maximum(0., v) + 9./20.*np.minimum(0., v)) # weight of phi[i,j-1] at [i,j-1/2]
+
+    ## noflux: the ghost cells in fifth_order() copy the wall cell, so the wall-adjacent cell's weight on its interior face is 3/5 (upwind) or 2/5 (downwind) # AW comment: actually I am not sure this is appropriate. According to Claude it reproduces the actual boundary diagonal elements correctly. However, it also doesn't impact the iterations, so it is arguably still prudent to keep out these if statements that would then probably mostly just slow down the code.
+    
+    #if config.BC_x == 'noflux':
+    #    wfc_left[1,:] = thetafc[1,:]*(0.6*np.maximum(0., u[1,:]) + 0.4*np.minimum(0., u[1,:])) # phi[0,j] at [1/2,j]
+    #    wfc_right[-1,:] = thetafc[-1,:]*(0.4*np.maximum(0., u[-1,:]) + 0.6*np.minimum(0., u[-1,:])) # phi[nx-1,j] at [nx-3/2,j]
+    #if config.BC_y == 'noflux':
+    #    wcf_bottom[:,1] = thetacf[:,1]*(0.6*np.maximum(0., v[:,1]) + 0.4*np.minimum(0., v[:,1])) # phi[i,0] at [i,1/2]
+    #    wcf_top[:,-1] = thetacf[:,-1]*(0.4*np.maximum(0., v[:,-1]) + 0.6*np.minimum(0., v[:,-1])) # phi[i,ny-1] at [i,ny-3/2]
+
+    # Cell [i,j]: its left/bottom face gives the 'right'/'top' weight; its right/top face (rolled) gives the 'left'/'bottom' weight
+    return 1. - config.dt*alpha*((wfc_right - np.roll(wfc_left,-1,0))/fields.dxcc + (wcf_top - np.roll(wcf_bottom,-1,1))/fields.dycc) # at [i,j]
+
+
+
 def adhimex_ncp(config, fields, it, **kwargs):
     """Implement the AdHImEx scheme for the given time step - non-constancy-preserving version"""
 
@@ -504,7 +555,7 @@ def adhimex(config, fields, it, iterations_convergence=np.zeros(10), **kwargs):
 
     for ik in range(nstages):
         # Calculate the field at stage k      
-        if ik == 1 or ik == 2 : # for the first four stages, use the constancy-preserving fluxes (necessary only for ik = 1 and 2)
+        if ik == 1 or ik == 2 : # use the constancy-preserving fluxes (necessary only for ik = 1 and 2, could also use it for the first four(/five but then would need to do a conservative step afterwards, and I would need to change the preconditioners as well as they are approximating a different matrix with different elements) stages)
             rhs_k = field_prev + config.dt*(np.dot(np.rollaxis(fEx_c[:ik,:],0,3), AEx[ik,:ik]) + np.dot(np.rollaxis(fIm_c[:ik,:],0,3), AIm[ik,:ik])) # at [i,j]
         else: 
             rhs_k = field_prev + config.dt*(np.dot(np.rollaxis(fEx_f[:ik,:],0,3), AEx[ik,:ik]) + np.dot(np.rollaxis(fIm_f[:ik,:],0,3), AIm[ik,:ik])) # at [i,j]
@@ -518,7 +569,22 @@ def adhimex(config, fields, it, iterations_convergence=np.zeros(10), **kwargs):
             #print('guess norm: ', np.linalg.norm(guess))
             #guess = field_prev.copy()
             #field_k = solver(matrix, rhs_k, guess, no_restarts=200, m=10, tolerance=config.tolerance_solver_scheme, iterations_convergence=iterations_convergence, it=it) #(standard), default 1e-6
-            field_k = solver(matrix, rhs_k, guess, no_restarts=200, m=4, tolerance=config.tolerance_solver_scheme, iterations_convergence=iterations_convergence, it=it) #(standard), default 1e-6
+            #field_k = solver(matrix, rhs_k, guess, no_restarts=200, m=100, tolerance=config.tolerance_solver_scheme, iterations_convergence=iterations_convergence, it=it, precon_diag=precon_diag_adhimex) #(standard), default 1e-6
+            #field_k = solver(matrix, rhs_k, guess, no_restarts=200, m=4, tolerance=config.tolerance_solver_scheme, iterations_convergence=iterations_convergence, it=it, precon_diag=precon_diag_adhimex) #(standard), default 1e-6 
+            # Calling the preconditioner if required
+            if config.preconditioner == 'none': # no preconditioner
+                field_k = solver(matrix, rhs_k, guess, no_restarts=200, m=4, tolerance=config.tolerance_solver_scheme, iterations_convergence=iterations_convergence, it=it)
+            else:
+                if config.preconditioner == 'jacobi': 
+                    #precon_diag_adhimex = partial(precon_diag_adhimex_func, config=config, fields=fields, it=it, thetafc=fields.thetafc[config.store_all_timesteps*it], thetacf=fields.thetacf[config.store_all_timesteps*it], alpha=AIm[ik,ik]) # at [i,j] # Commented out (precon_diag_adhimex_func is commented out above), replaced by the two lines below
+                    diag_A = diag_adhimex_fifth(config, fields, it, fields.thetafc[config.store_all_timesteps*it], fields.thetacf[config.store_all_timesteps*it], AIm[ik,ik]) # at [i,j] # diagonal of the implicit matrix, computed once per solve
+                    precon_adhimex = lambda r: r/diag_A # at [i,j] # Jacobi preconditioner, returns diag(A)^-1 r
+                elif config.preconditioner == 'upwind_lu' or config.preconditioner == 'upwind_sgs': # First-order (upwind) preconditioner
+                    precon_adhimex = precon_upwind_adhimex(config, fields, it, fields.thetafc[config.store_all_timesteps*it], fields.thetacf[config.store_all_timesteps*it], AIm[ik,ik]) # at [i,j]
+                else: 
+                    raise ValueError(f"adhimex(): config.preconditioner must be 'none', 'jacobi', 'upwind_lu' or 'upwind_sgs', not '{config.preconditioner}'.")
+                field_k = solver(matrix, rhs_k, guess, no_restarts=200, m=4, tolerance=config.tolerance_solver_scheme, iterations_convergence=iterations_convergence, it=it, precon=precon_adhimex) #(standard), default 1e-6
+            #field_k = solver(matrix, rhs_k, guess, no_restarts=200, m=4, tolerance=config.tolerance_solver_scheme, iterations_convergence=iterations_convergence, it=it) #(standard), default 1e-6
             #field_k = solver(matrix, rhs_k, guess, no_restarts=200, m=4, tolerance=1e-5, iterations_convergence=iterations_convergence, it=it)
             #field_k = solver(matrix, rhs_k, guess, no_restarts=200, m=4, tolerance=1e-7, iterations_convergence=iterations_convergence, it=it)
             #field_k = solver(matrix, rhs_k, guess, no_restarts=200, m=4, tolerance=1e-15, iterations_convergence=iterations_convergence, it=it)

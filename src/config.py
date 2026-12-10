@@ -47,6 +47,7 @@ class Config():
 
     solver: str = 'gmresm' #gcrk or gmresm --- both matrixfree (gmresm kinda)
     tolerance_solver_scheme: float = 1e-6
+    preconditioner: str = 'jacobi' # preconditioner for the implicit solve in adhimex(), passed to the solver as precon: 'none' (solver called without precon, e.g. gmresm), 'jacobi', 'upwind_lu' (exact sparse LU of the first-order upwind matrix) or 'upwind_sgs' (symmetric Gauss-Seidel on that matrix). Other than 'none' it needs a solver that takes precon: gmresm_precon (right preconditioning) or gmresm_scipy_precon (SciPy, using left preconditioning).
     constant_tracer: float = 1.
     constant_u: float = 1.
     constant_v: float = 1.
@@ -95,6 +96,13 @@ class Config():
             print('Abort: adhimex_cubicIm and adhimex_upwindIm are both set to True. Please set only one of them to True.')
             exit()
 
+        if self.preconditioner not in ['none', 'jacobi', 'upwind_lu', 'upwind_sgs']: # catches typos, which would otherwise silently give the Jacobi preconditioner in adhimex()
+            print(f"Abort: preconditioner is set to '{self.preconditioner}'. Please choose 'none', 'jacobi', 'upwind_lu' or 'upwind_sgs'.")
+            exit()
+
+        if self.preconditioner != 'none' and (self.thirdordermatrix == True or self.firstordermatrix == True):
+            print(f"Abort: preconditioner set up to work with fifth-order in space for the matrix, but thirdordermatrix or firstordermatrix is set to True. Please set both thirdordermatrix and firstordermatrix to False.")
+            exit()
     @classmethod
     def from_file(cls, file):
         """

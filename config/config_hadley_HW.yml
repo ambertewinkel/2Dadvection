@@ -1,4 +1,4 @@
-scheme: adlimhex #adimex_upwind #adhimex
+scheme: adhimex #adlimhex #adimex_upwind #adhimex
 
 nx: 180 #90 #64 #50 #10 #100
 ny: 180 #30 #64 #50 #10 #100
@@ -27,7 +27,7 @@ initial_tracer: hadley_HW #doswell #surface_cosine_bell #sine_swift #constant #s
 #T: 100. #10. 
 #u0: 10. #0. #0.5 with T=100. and u=100. we have Cmax of order 20, which is difficult to converge to.
 
-solver: gmresm #gcrk #gmresm
+solver: gmresm_scipy_precon #gmresm #gmresm_precon_diag #gmresm #gcrk #gmresm
 #thirdordermatrix: True
 #FCT: True
 nondivergent: True #!!! needs adjusting in velocity code
@@ -36,9 +36,9 @@ nondivergent: True #!!! needs adjusting in velocity code
 #timing: True
 #print_error: True
 
-adlimhex_RK: RK4
+#adlimhex_RK: RK4
 
 #filename: chenetal2017
 #verbose: True
 #animate: True
-outputdir: hadley_HW_adlimhexRK4_nt20half #hadley_HW_adhimex_iso_nt20
+outputdir: hadley_HW_adhimexPCdiagscipy_iso_nt20 #hadley_HW_adhimex_iso_nt20 #hadley_HW_adhimexPCdiag_iso_nt20 #hadley_HW_adlimhexRK4_nt20half #hadley_HW_adhimex_iso_nt20
