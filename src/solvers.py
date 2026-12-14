@@ -419,6 +419,99 @@ def sgs_5point(r, cc, cw, ce, cs, cn, nit):
     return z
 
 
+# Claude 10-12-2026: NumPy-only version of sgs_5point() above (no numba or other compiled code), for the 'upwind_sgs_numpy' preconditioner in adhimex() (schemes.py). Same z as sgs_5point() to rounding error.
+# A Gauss-Seidel sweep cannot be written as a few np.roll() calls: each cell needs the new values of the neighbours visited before it. In the order of z.ravel() these are [i-1,j] and [i,j-1],
+# which lie on the anti-diagonal i+j = k-1 when the cell lies on i+j = k. So the forward sweep can update all cells of one anti-diagonal at once, for k = 0, 1, ..., nx+ny-2 in turn, and the backward
+# sweep likewise for k = nx+ny-2, ..., 0 (it needs [i+1,j] and [i,j+1], on k+1). In z.ravel(), anti-diagonal k is the strided slice of the cells k + i*(ny-1), i = lo..hi, so each step is four
+# NumPy operations on slices (no copies or index arrays): nx+ny-1 steps per sweep, instead of nx*ny scalar updates in compiled code. The steps are sequential, so they cannot be vectorised further.
+def sgs_5point_numpy(cc, cw, ce, cs, cn, nit):
+    """
+    Returns a function r -> z that gives the same z as sgs_5point(r, cc, cw, ce, cs, cn, nit), to rounding error, using NumPy only:
+    nit iterations of symmetric Gauss-Seidel on P z = r, starting from z = 0, for the five-point matrix
+    (P z)[i,j] = cc*z[i,j] + cw*z[i-1,j] + ce*z[i+1,j] + cs*z[i,j-1] + cn*z[i,j+1], with the neighbours wrapping around periodically (as np.roll).
+    Everything that depends only on the weights is set up here, once per solve; the returned function is the part applied in every GMRES iteration.
+    With P = D + L + U in the order of z.ravel() (D the diagonal, L and U the neighbours visited before and after the cell), each iteration is z <- z + M^-1 (r - P z) with M = (D + L) D^-1 (D + U)
+    (symmetric Gauss-Seidel: Saad 2003, Iterative Methods for Sparse Linear Systems, 2nd ed., section 4.1 and eq. 10.9). M^-1 s is a forward sweep y = D^-1 s - D^-1 L y followed by a
+    backward sweep z = y - D^-1 U z. In the first iteration (z = 0) these are the forward and backward sweeps of sgs_5point(); further iterations first compute D^-1 (r - P z) with np.roll.
+    --- IN ---
+    cc, cw, ce, cs, cn: 2D fields, weights of z[i,j], z[i-1,j], z[i+1,j], z[i,j-1], z[i,j+1] in row [i,j] (cc nonzero); at least 2 cells in each direction
+    nit: number of SGS iterations (each one forward and one backward sweep)
+    --- OUT ---
+    function r -> z, with r a 2D field of the shape of cc and z the approximation of P^-1 r (a new array). It reuses one work array, so it must not be called from two threads at once.
+    """
+    nx, ny = np.shape(cc)
+    if nx < 2 or ny < 2:
+        raise ValueError('sgs_5point_numpy() needs at least 2 cells in each direction.')
+    s = ny - 1 # step in z.ravel() between the cells [i,j] and [i+1,j-1] of an anti-diagonal
+    pad = ny # zeros before and after z.ravel() in the work array, so that every neighbour slice below stays inside it
+
+    # Weights divided by the diagonal, and their parts before (L) and after (U) the cell in the order of z.ravel()
+    inv = 1./cc # at [i,j]
+    dw, de, ds, dn = cw*inv, ce*inv, cs*inv, cn*inv # at [i,j]
+    lw = dw.copy(); lw[0,:] = 0. # [i-1,j] comes before [i,j], unless i = 0 (it wraps around to [nx-1,j], which comes after)
+    ls = ds.copy(); ls[:,0] = 0. # [i,j-1] comes before [i,j], unless j = 0
+    ue = de.copy(); ue[-1,:] = 0. # [i+1,j] comes after [i,j], unless i = nx-1 (it wraps around to [0,j], which comes before)
+    un = dn.copy(); un[:,-1] = 0. # [i,j+1] comes after [i,j], unless j = ny-1
+    lw, ls, ue, un = lw.ravel(), ls.ravel(), ue.ravel(), un.ravel()
+
+    work = np.zeros(nx*ny + 2*pad) # the zeros around z are only ever multiplied by zero weights
+    z = work[pad:pad + nx*ny] # z.ravel(), as a view of work
+    tmp = np.empty(min(nx, ny)) # products for one anti-diagonal (at most min(nx,ny) cells)
+
+    # Wrap-around neighbours: [0,j] comes before [nx-1,j] (weight de there) and [i,0] before [i,ny-1] (weight dn); [nx-1,j] comes after [0,j] (weight dw) and [i,ny-1] after [i,0] (weight ds).
+    # These pairs lie on anti-diagonals far apart, so their terms are subtracted in blocks of at most nx-1 (or ny-1) cells, each just before the sweep reaches the first of its cells,
+    # when all the values it uses are final. Per anti-diagonal k, a list of (target, source, weight): target -= weight*source just before the sweep does k.
+    wrap_fw = [[] for k in range(nx + ny - 1)]
+    wrap_bw = [[] for k in range(nx + ny - 1)]
+    for j0 in range(0, ny, nx - 1): # [nx-1,j] and [0,j], j = j0..j1
+        j1 = min(j0 + nx - 2, ny - 1)
+        last_row, first_row = z[(nx-1)*ny + j0:(nx-1)*ny + j1 + 1], z[j0:j1 + 1]
+        wrap_fw[nx - 1 + j0].append((last_row, first_row, de[-1,j0:j1 + 1])) # [nx-1,j] is on anti-diagonal nx-1+j >= nx-1+j0, [0,j] on j <= j1 < nx-1+j0
+        wrap_bw[j1].append((first_row, last_row, dw[0,j0:j1 + 1])) # [0,j] is on j <= j1, [nx-1,j] on nx-1+j >= nx-1+j0 > j1
+    for i0 in range(0, nx, ny - 1): # [i,ny-1] and [i,0], i = i0..i1
+        i1 = min(i0 + ny - 2, nx - 1)
+        last_col, first_col = z[i0*ny + ny - 1:i1*ny + ny:ny], z[i0*ny:i1*ny + 1:ny]
+        wrap_fw[ny - 1 + i0].append((last_col, first_col, dn[i0:i1 + 1,-1]))
+        wrap_bw[i1].append((first_col, last_col, ds[i0:i1 + 1,0]))
+
+    # Per anti-diagonal k: its cells, their two neighbours on k-1 (forward sweep) or k+1 (backward sweep), and the weights of those neighbours, all as views
+    forward, backward = [], []
+    for k in range(nx + ny - 1):
+        lo, hi = max(0, k - ny + 1), min(k, nx - 1) # first and last i of the cells [i,k-i]
+        n = hi - lo + 1
+        a = pad + k + lo*s # [lo,k-lo] in work
+        b = a + (n - 1)*s + 1 # one past [hi,k-hi] in work
+        cells = work[a:b:s] # [i,k-i], i = lo..hi
+        before = work[a - ny:b - ny + s:s] # [i,k-1-i], i = lo-1..hi: before[:-1] are the [i-1,j] and before[1:] the [i,j-1] of the cells (off the grid: padding or another cell, always with weight 0)
+        after = work[a + 1:b + 1 + s:s] # [i,k+1-i], i = lo..hi+1: after[:-1] are the [i,j+1] and after[1:] the [i+1,j] of the cells (likewise)
+        c = slice(a - pad, b - pad, s) # the cells in the raveled weights
+        forward.append((wrap_fw[k], cells, before[:-1], lw[c], before[1:], ls[c], tmp[:n]))
+        backward.append((wrap_bw[k], cells, after[:-1], un[c], after[1:], ue[c], tmp[:n]))
+    backward.reverse()
+
+    def sweeps(rhs):
+        """M^-1 s for rhs = (D^-1 s).ravel(): forward sweep y = D^-1 s - D^-1 L y, then backward sweep z = y - D^-1 U z, in place in z."""
+        z[:] = rhs
+        for steps in (forward, backward):
+            for wrap, cells, nb1, w1, nb2, w2, t in steps:
+                for target, source, weight in wrap:
+                    target -= weight*source
+                np.multiply(w1, nb1, out=t) # out= avoids allocating temporary arrays in each step
+                np.subtract(cells, t, out=cells)
+                np.multiply(w2, nb2, out=t)
+                np.subtract(cells, t, out=cells)
+        return z.reshape(nx, ny).copy()
+
+    def precon(r):
+        rs = r*inv # D^-1 r, at [i,j]
+        zk = sweeps(rs.ravel()) # first iteration, from z = 0
+        for isgs in range(1, nit): # further iterations: z <- z + M^-1 (r - P z)
+            zk = zk + sweeps((rs - zk - dw*np.roll(zk,1,0) - de*np.roll(zk,-1,0) - ds*np.roll(zk,1,1) - dn*np.roll(zk,-1,1)).ravel()) # D^-1 (r - P z), at [i,j]
+        return zk
+
+    return precon
+
+
 def gmresm_precon(A, b, x, no_restarts=200, m=4, tolerance=1e-6, iterations_convergence=np.zeros(10), it=0, precon=None):
     """
     Matrixfree solution of linear Ax=b system using GMRES(m) method. (matrixfree through a function that computes Ax with def A(x))).

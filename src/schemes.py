@@ -525,15 +525,18 @@ def precon_upwind_adhimex(config, fields, it, thetafc, thetacf, alpha):
     """Returns a function r -> z with z = P^-1 r ('upwind_lu') or an approximation of it ('upwind_sgs'), where P is the first-order (upwind) matrix with the same theta and alpha as the implicit matrix (see upwind_coeffs_adhimex()).
     Called once per solve; the returned function is applied in every GMRES iteration.
     'upwind_lu': exact to rounding, by a sparse LU factorisation of P (scipy.sparse.linalg.splu), done here once per solve. P^-1 conserves mass as P does, so GMRES keeps the mass to rounding.
-    'upwind_sgs': config.sgs_iterations iterations of symmetric Gauss-Seidel on P z = r, starting from z = 0 (sv.sgs_5point()). Approximate, so (as with 'jacobi') the mass is only kept to about the solver tolerance: changes of 6e-9 to 3e-7 relative in tests with tolerance 1e-6."""
+    'upwind_sgs': config.sgs_iterations iterations of symmetric Gauss-Seidel on P z = r, starting from z = 0 (sv.sgs_5point()). Approximate, so (as with 'jacobi') the mass is only kept to about the solver tolerance: changes of 6e-9 to 3e-7 relative in tests with tolerance 1e-6.
+    'upwind_sgs_numpy': the same as 'upwind_sgs' without numba (sv.sgs_5point_numpy(), NumPy only, set up here once per solve); same z to rounding error, but slower."""
     coeffs = upwind_coeffs_adhimex(config, fields, it, thetafc, thetacf, alpha)
     if config.preconditioner == 'upwind_lu':
         lu = spla.splu(upwind_matrix_sparse(*coeffs))
         return lambda r: lu.solve(r.ravel()).reshape(r.shape) # at [i,j]
     elif config.preconditioner == 'upwind_sgs':
         return lambda r: sv.sgs_5point(r, *coeffs, config.sgs_iterations) # at [i,j]
+    elif config.preconditioner == 'upwind_sgs_numpy': # SGS without numba
+        return sv.sgs_5point_numpy(*coeffs, config.sgs_iterations) # function r -> z, at [i,j]
     else:
-        raise ValueError(f"precon_upwind_adhimex() is for preconditioner 'upwind_lu' or 'upwind_sgs', not '{config.preconditioner}'.")
+        raise ValueError(f"precon_upwind_adhimex() is for preconditioner 'upwind_lu', 'upwind_sgs' or 'upwind_sgs_numpy', not '{config.preconditioner}'.")
 
 
 def adhimex_ncp(config, fields, it, **kwargs):
@@ -630,10 +633,10 @@ def adhimex(config, fields, it, iterations_convergence=np.zeros(10), **kwargs):
                     #precon_diag_adhimex = partial(precon_diag_adhimex_func, config=config, fields=fields, it=it, thetafc=fields.thetafc[config.store_all_timesteps*it], thetacf=fields.thetacf[config.store_all_timesteps*it], alpha=AIm[ik,ik]) # at [i,j] # Commented out (precon_diag_adhimex_func is commented out above), replaced by the two lines below
                     diag_A = diag_adhimex_fifth(config, fields, it, fields.thetafc[config.store_all_timesteps*it], fields.thetacf[config.store_all_timesteps*it], AIm[ik,ik]) # at [i,j] # diagonal of the implicit matrix, computed once per solve
                     precon_adhimex = lambda r: r/diag_A # at [i,j] # Jacobi preconditioner, returns diag(A)^-1 r
-                elif config.preconditioner == 'upwind_lu' or config.preconditioner == 'upwind_sgs': # First-order (upwind) preconditioner
+                elif config.preconditioner in ['upwind_lu', 'upwind_sgs', 'upwind_sgs_numpy']: # First-order (upwind) preconditioner
                     precon_adhimex = precon_upwind_adhimex(config, fields, it, fields.thetafc[config.store_all_timesteps*it], fields.thetacf[config.store_all_timesteps*it], AIm[ik,ik]) # at [i,j]
                 else: 
-                    raise ValueError(f"adhimex(): config.preconditioner must be 'none', 'jacobi', 'upwind_lu' or 'upwind_sgs', not '{config.preconditioner}'.")
+                    raise ValueError(f"adhimex(): config.preconditioner must be 'none', 'jacobi', 'upwind_lu', 'upwind_sgs' or 'upwind_sgs_numpy', not '{config.preconditioner}'.")
                 field_k = solver(matrix, rhs_k, guess, no_restarts=200, m=4, tolerance=config.tolerance_solver_scheme, iterations_convergence=iterations_convergence, it=it, precon=precon_adhimex) #(standard), default 1e-6
             #field_k = solver(matrix, rhs_k, guess, no_restarts=200, m=4, tolerance=config.tolerance_solver_scheme, iterations_convergence=iterations_convergence, it=it) #(standard), default 1e-6
             #field_k = solver(matrix, rhs_k, guess, no_restarts=200, m=4, tolerance=1e-5, iterations_convergence=iterations_convergence, it=it)

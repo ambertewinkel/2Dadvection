@@ -47,8 +47,8 @@ class Config():
 
     solver: str = 'gmresm' #gcrk or gmresm --- both matrixfree (gmresm kinda)
     tolerance_solver_scheme: float = 1e-6
-    preconditioner: str = 'none' # preconditioner for the implicit solve in adhimex(), passed to the solver as precon: 'none' (solver called without precon, e.g. gmresm), 'jacobi', 'upwind_lu' (exact sparse LU of the first-order upwind matrix) or 'upwind_sgs' (symmetric Gauss-Seidel on that matrix). Other than 'none' it needs a solver that takes precon: gmresm_precon (right preconditioning) or gmresm_scipy_precon (SciPy, using left preconditioning).
-    sgs_iterations: int = 1 # symmetric Gauss-Seidel iterations (each a forward and a backward sweep) per application of the 'upwind_sgs' preconditioner
+    preconditioner: str = 'none' # preconditioner for the implicit solve in adhimex(), passed to the solver as precon: 'none' (solver called without precon, e.g. gmresm), 'jacobi', 'upwind_lu' (exact sparse LU of the first-order upwind matrix),  'upwind_sgs' (symmetric Gauss-Seidel on that matrix) or 'upwind_sgs_numpy' (the same symmetric Gauss-Seidel as 'upwind_sgs' (same z to rounding error), but with NumPy only instead of numba). Other than 'none' it needs a solver that takes precon: gmresm_precon (right preconditioning) or gmresm_scipy_precon (SciPy, using left preconditioning, but convergence checked in the same way).
+    sgs_iterations: int = 1 # symmetric Gauss-Seidel iterations (each a forward and a backward sweep) per application of the 'upwind_sgs' or 'upwind_sgs_numpy' preconditioner
     constant_tracer: float = 1.
     constant_u: float = 1.
     constant_v: float = 1.
@@ -97,15 +97,15 @@ class Config():
             print('Abort: adhimex_cubicIm and adhimex_upwindIm are both set to True. Please set only one of them to True.')
             exit()
 
-        if self.preconditioner not in ['none', 'jacobi', 'upwind_lu', 'upwind_sgs']: # catches typos, which would otherwise silently give the Jacobi preconditioner in adhimex()
-            print(f"Abort: preconditioner is set to '{self.preconditioner}'. Please choose 'none', 'jacobi', 'upwind_lu' or 'upwind_sgs'.")
+        if self.preconditioner not in ['none', 'jacobi', 'upwind_lu', 'upwind_sgs', 'upwind_sgs_numpy']: # catches typos, which would otherwise silently give the Jacobi preconditioner in adhimex()
+            print(f"Abort: preconditioner is set to '{self.preconditioner}'. Please choose 'none', 'jacobi', 'upwind_lu', 'upwind_sgs' or 'upwind_sgs_numpy'.")
             exit()
 
         if self.preconditioner != 'none' and (self.thirdordermatrix == True or self.firstordermatrix == True):
             print(f"Abort: preconditioner set up to work with fifth-order in space for the matrix, but thirdordermatrix or firstordermatrix is set to True. Please set both thirdordermatrix and firstordermatrix to False.")
             exit()
 
-        if self.preconditioner == 'upwind_sgs' and self.sgs_iterations < 1: # zero iterations for SGS would give a zero preconditioner
+        if self.preconditioner in ['upwind_sgs', 'upwind_sgs_numpy'] and self.sgs_iterations < 1: # zero iterations for SGS would give a zero preconditioner
             print('Abort: sgs_iterations must be at least 1.')
             exit()
 

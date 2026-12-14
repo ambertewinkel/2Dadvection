@@ -4,20 +4,27 @@ from collections import defaultdict
 import numpy as np
 import matplotlib.pyplot as plt
 
-def parse_file(filename, aniso=False, scipy=None):
+
+def parse_file(filename, aniso=False, scipy=None, precon=None):
     # scipy: None keeps every run whatever its linear solver (the behaviour without
     # --gmresmscipy); True keeps only the SciPy GMRES(m) runs, False only the other ones.
+    # precon (Claude 10-12-2026): None keeps every run whatever its preconditioner (the behaviour without
+    # --precon); 'none', 'jacobi', 'upwindlu', 'upwindsgs' or 'upwindsgsnumpy' keeps only the runs whose output folder name
+    # is '...-precon_<precon>' (the configs of run_10x-precon.sh, made by make_configs_precon_timing.py). The tag is read up to
+    # the next non-letter, so 'upwindsgs' does not pick up the 'upwindsgsnumpy' runs.
     data = defaultdict(lambda: defaultdict(list))
 
     current_nt = None
     current_is_aniso = None  # which sub-run (sub-block) the following lines belong to
     current_is_scipy = None  # whether that sub-run used the SciPy GMRES(m)
+    current_precon = None  # the preconditioner setup of that sub-run ('-precon_<tag>' in its output folder name), None if there is no such tag
 
     # Strict nt pattern: must start with dashes and end with dashes
     nt_pattern = re.compile(r"^-{14}\s*nt\s+(\d+)")
     # Each nt block contains an iso sub-run and, if present, an aniso sub-run,
     # one after the other. This line marks the start of each one.
     outputfile_pattern = re.compile(r"See output file\s+(\S+)")
+    precon_pattern = re.compile(r"-precon_([a-z]+)") # e.g. .../timingerror_swiftnondiv_sine_adhimex_ll_nt50dt2_0-precon_upwindlu_3/out.log gives 'upwindlu'
 
     patterns = {
         "time_total": re.compile(r"Time total time stepping:\s*([0-9eE\.\-\+]+)"),
@@ -43,6 +50,7 @@ def parse_file(filename, aniso=False, scipy=None):
                 current_nt = int(nt_match.group(1))
                 current_is_aniso = None
                 current_is_scipy = None
+                current_precon = None
                 continue
 
             if current_nt is None:
@@ -55,12 +63,16 @@ def parse_file(filename, aniso=False, scipy=None):
             if outputfile_match:
                 current_is_aniso = "_anis_" in outputfile_match.group(1) or "_aniso_" in outputfile_match.group(1)
                 current_is_scipy = "gmresmscipy" in outputfile_match.group(1)
+                precon_match = precon_pattern.search(outputfile_match.group(1))
+                current_precon = precon_match.group(1) if precon_match else None
                 continue
 
             # Only keep lines belonging to the sub-run we were asked for
             if current_is_aniso != aniso:
                 continue
             if scipy is not None and current_is_scipy != scipy:
+                continue
+            if precon is not None and current_precon != precon:
                 continue
 
             # Scalar variables
@@ -199,15 +211,16 @@ def plot_timings(data_list):
     #figname = "output_comparing_gmresm-to-gmresmscipy_20261107"
     #figname = "output_adhimex_tol1em6_1x_20261123"
     #figname = "output_adhimex_tol1em7_1x_20261123"
-    figname = "output_adhimex_tol1em5_1x_20261123"
+    #figname = "output_adhimex_tol1em5_1x_20261123"
+    figname = "output_adhimex_precon_10x_20261211" # preconditioner timing test of run_10x-precon.sh
 
     plt.savefig(f"{figname}.pdf", dpi=300)
     plt.savefig(f"{figname}.svg", dpi=300)
     #plt.show()
 
 
-def load_dataset(filename, aniso, scipy=None):
-    data = parse_file(filename, aniso=aniso, scipy=scipy)
+def load_dataset(filename, aniso, scipy=None, precon=None):
+    data = parse_file(filename, aniso=aniso, scipy=scipy, precon=precon)
     if not data:
         return None
     data = turn_into_np_arrays(data)
@@ -220,6 +233,34 @@ def load_dataset(filename, aniso, scipy=None):
     return data
 
 
+# The five setups of run_10x-precon.sh, one curve each with --precon:
+# (tag in the output folder name, label, colour, marker)
+PRECON_SETUPS = [("none", "no preconditioner", "blue", "x"),
+                 ("jacobi", "Jacobi", "darkorange", "+"),
+                 ("upwindlu", "upwind LU", "green", "^"),
+                 ("upwindsgs", "upwind SGS (numba)", "red", "v"), # label says numba to tell it from the NumPy version below
+                 ("upwindsgsnumpy", "upwind SGS (NumPy)", "purple", "<")] # the same SGS without numba
+
+
+def print_precon_table(datasets):
+    # For each nt, the GMRES(m) iterations (summed over all time steps, from the first loop) and the
+    # scheme wall-clock time (mean and standard deviation over the loops) of each preconditioner setup, and the speed-up
+    # relative to no preconditioner (mean time without / mean time with). datasets: {tag: data from load_dataset()}.
+    print(f"\n{'nt':>5} {'dt':>8} {'C_max':>6}  {'setup':<18} {'loops':>5} {'iterations':>10}   {'scheme time (s)':<20} {'speed-up':>8}")
+    nts = sorted(set().union(*[data.keys() for data in datasets.values()]))
+    for nt in nts:
+        reference = datasets["none"].get(nt) if "none" in datasets else None
+        for tag, label, _, _ in PRECON_SETUPS:
+            if tag not in datasets or nt not in datasets[tag]:
+                continue
+            values = datasets[tag][nt]
+            times = values["time_scheme"]
+            speedup = f"{reference['time_scheme_mean']/values['time_scheme_mean']:8.2f}" if reference is not None else f"{'':>8}"
+            print(f"{nt:>5} {values['dt']:>8.4g} {values['C_max']:>6.1f}  {label:<18} {len(times):>5} {values['total_iters']:>10.0f}   "
+                  f"{np.mean(times):>8.3f} +- {np.std(times):<8.3f} {speedup}")
+        print()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bothanisoandiso", action="store_true",
@@ -227,6 +268,10 @@ def main():
     parser.add_argument("--gmresmscipy", action="store_true",
                          help="Plot the GMRES(m) runs (x markers) and the SciPy GMRES(m) runs "
                               "(+ markers; 'gmresmscipy' in their output file name) as separate curves.")
+    parser.add_argument("--precon", action="store_true",
+                         help="Plot the five preconditioner setups of run_10x-precon.sh ('-precon_<setup>' in their "
+                              "output folder name: none, jacobi, upwindlu, upwindsgs, upwindsgsnumpy) as separate curves (iso runs only), "
+                              "and print a table of their iterations, scheme times and speed-ups.")
     args = parser.parse_args()
 
     #filename = "timing_output_anis_20260916and17.txt"
@@ -237,8 +282,27 @@ def main():
     #filename = "output_comparing_gmresm-to-gmresmscipy_20261107.txt"
     #filename = "output_adhimex_tol1em6_1x_20261123.txt"
     #filename = "output_adhimex_tol1em7_1x_20261123.txt"
-    filename = "output_adhimex_tol1em5_1x_20261123.txt"
+    #filename = "output_adhimex_tol1em5_1x_20261123.txt"
+    filename = "output_adhimex_precon_10x_20261211.txt" # output of run_10x-precon.sh
 
+    if args.precon: # one curve per preconditioner setup (iso runs, every linear solver), then the table
+        data_list = []
+        datasets = {}
+        for tag, label, color, marker in PRECON_SETUPS:
+            data = load_dataset(filename, aniso=False, precon=tag)
+            if data is None:
+                print(f"Warning: no {label} runs found in the file; not plotting them.")
+                continue
+            for nt, values in data.items():
+                print(f"[{label}] nt: {nt}, dt: {values['dt']:.2e}, C_min: {values['C_min']:.2e}, C_max: {values['C_max']:.2e}, l2norm: {values['l2norm']:.2e}, linfnorm: {values['linfnorm']:.2e}, time_scheme_mean: {values['time_scheme_mean']:.2f}s, total_iters: {values['total_iters']}")
+            datasets[tag] = data
+            data_list.append((data, label, color, marker))
+        print_precon_table(datasets)
+        plot_timings(data_list)
+        return
+
+    # IF not --precon, the old behaviour:
+    
     # Sub-runs to plot: (aniso, label, color, color of its SciPy GMRES(m) curve)
     groups = [(False, "iso", "blue", "darkorange")]
     if args.bothanisoandiso:
