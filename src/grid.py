@@ -364,3 +364,53 @@ def set_grid_y_lowerleftHalving(config, fields):
         fields.yf[i+1] = fields.yf[i] + fields.dyc[i]
 
     fields.yc = fields.yf + 0.5*fields.dyc
+
+
+# Claude addition 15-12-2026: llsgp grid, i.e. lowerleftGP refined further (34 instead of 20 shrinking cells per side),
+# so that C_max ~ 25 instead of ~6.3 (swift_nondiv, dt = 0.2 s). The lowerleftGP functions above are unchanged.
+def _llsgp_spacing(n_center):
+    """Normalised cell widths (sum = 1) for one direction of the llsgp grid.
+
+    Uniform background spacing 1/128, except for a refined block of 69 cells that replaces the 18 background cells
+    around background-cell edge n_center (the centre of the plus, as in lowerleftGP): 34 cells that each multiply the
+    width by r, a single smallest centre cell, and 34 cells that each divide the width by r. This gives
+    128 - 18 + 69 = 179 cells. r = 0.90264 solves 2*(r + r**2 + ... + r**34) + r**35 = 18, so that the centre cell is
+    r times its neighbours (lowerleftGP follows the same rule with 20 cells per side replacing 16, giving r = 0.90061).
+    The centre cell is computed as what is left of the 18 background cells, so that the widths sum to exactly 1.
+    """
+    r = 0.9026381886024301
+    side = r**np.arange(1, 35)/128.  # 7.0519 m down to 0.2400 m for L = 1000 m
+    centre = 18./128. - 2.*np.sum(side)  # = r**35/128 up to rounding: 0.2167 m for L = 1000 m
+    return np.concatenate((np.full(n_center - 9, 1./128.), side, [centre], side[::-1], np.full(128 - 9 - n_center, 1./128.)))
+
+
+def set_grid_x_llsgp(config, fields):
+    """Plus grid as lowerleftGP, centered at the same point (xmin + 13/128*Lx), but with 34 instead of 20 shrinking cells
+    on each side (see _llsgp_spacing): 4 cells of Lx/128, 34 shrinking cells, the centre cell, 34 growing cells and
+    106 cells of Lx/128, so nx = 179. Smallest spacing 0.2167 m for Lx = 1000 m (lowerleftGP: 0.8696 m):
+    C_max ~ 25.4 instead of ~6.3 (swift_nondiv, dt = 0.2 s)."""
+
+    fields.dxc = _llsgp_spacing(n_center=13)*(config.xmax - config.xmin)
+    if len(fields.dxc) != config.nx:
+        raise ValueError(f'grid_x llsgp has {len(fields.dxc)} cells, but nx = {config.nx}.')
+
+    fields.xf[0] = config.xmin
+    for i in range(config.nx-1):
+        fields.xf[i+1] = fields.xf[i] + fields.dxc[i]
+
+    fields.xc = fields.xf + 0.5*fields.dxc
+
+
+def set_grid_y_llsgp(config, fields):
+    """As set_grid_x_llsgp, with the plus centered at ymin + 38/128*Ly (as in lowerleftGP): 29 cells of Ly/128 before
+    the refined block and 81 after it, so ny = 179."""
+
+    fields.dyc = _llsgp_spacing(n_center=38)*(config.ymax - config.ymin)
+    if len(fields.dyc) != config.ny:
+        raise ValueError(f'grid_y llsgp has {len(fields.dyc)} cells, but ny = {config.ny}.')
+
+    fields.yf[0] = config.ymin
+    for i in range(config.ny-1):
+        fields.yf[i+1] = fields.yf[i] + fields.dyc[i]
+
+    fields.yc = fields.yf + 0.5*fields.dyc
