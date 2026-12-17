@@ -1,0 +1,37 @@
+scheme: adlimhex #adhimex #adlimhex #adhimex #RK438PR2_5Ex3Im #adhimex #RK4CN_5Ex3Im #RK438PR2_5Ex3Im
+
+nx: 179 
+ny: 179 
+xmin: -500. # m
+xmax: 500. # m
+ymin: -500. # m
+ymax: 500. # m
+grid_x: lowerleftstrongGP
+grid_y: lowerleftstrongGP
+BC_x: periodic
+BC_y: periodic
+
+dt: 0.2 #0.8 #0.008 #0.8 #0.008 #0.2 # s
+nt: 500 #125 #12500 #125 #12500 #500
+starttime: 0.
+
+velocity_setting: swift_nondiv_streamfunction
+
+initial_tracer: sine_swift #slotted_cylinders
+
+#store_all_timesteps: True
+
+T: 100. # s
+u0: 10. # m/s
+
+nondivergent: True
+
+adlimhex_RK: RK4 
+
+#FCT: True
+
+solver: gmresm
+#theta_anisotropic: True
+#adjust_theta: True
+
+outputdir: swiftnondiv_sine_llsgp_adlimhexrk4 #_adhimex #swiftnondiv_slotcyl_llsgp_adhimexCmax100_FCT #adlimhexrk4Cmax100 #adlimhexrk4EX #adhimexCmax100 #_adhimexEX #_FCT #_adlimhexrk4_FCT #adhimex

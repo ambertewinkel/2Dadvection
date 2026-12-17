@@ -384,7 +384,7 @@ def _llsgp_spacing(n_center):
     return np.concatenate((np.full(n_center - 9, 1./128.), side, [centre], side[::-1], np.full(128 - 9 - n_center, 1./128.)))
 
 
-def set_grid_x_llsgp(config, fields):
+def set_grid_x_lowerleftstrongGP(config, fields):
     """Plus grid as lowerleftGP, centered at the same point (xmin + 13/128*Lx), but with 34 instead of 20 shrinking cells
     on each side (see _llsgp_spacing): 4 cells of Lx/128, 34 shrinking cells, the centre cell, 34 growing cells and
     106 cells of Lx/128, so nx = 179. Smallest spacing 0.2167 m for Lx = 1000 m (lowerleftGP: 0.8696 m):
@@ -401,7 +401,7 @@ def set_grid_x_llsgp(config, fields):
     fields.xc = fields.xf + 0.5*fields.dxc
 
 
-def set_grid_y_llsgp(config, fields):
+def set_grid_y_lowerleftstrongGP(config, fields):
     """As set_grid_x_llsgp, with the plus centered at ymin + 38/128*Ly (as in lowerleftGP): 29 cells of Ly/128 before
     the refined block and 81 after it, so ny = 179."""
 
