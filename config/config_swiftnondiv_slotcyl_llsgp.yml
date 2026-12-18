@@ -1,4 +1,4 @@
-scheme: adhimex #adhimex #adlimhex #adhimex #RK438PR2_5Ex3Im #adhimex #RK4CN_5Ex3Im #RK438PR2_5Ex3Im
+scheme: adlimhex #adhimex #adlimhex #adhimex #RK438PR2_5Ex3Im #adhimex #RK4CN_5Ex3Im #RK438PR2_5Ex3Im
 
 nx: 179 
 ny: 179 
@@ -26,7 +26,7 @@ u0: 10. # m/s
 
 nondivergent: True
 
-#adlimhex_RK: RK4 
+adlimhex_RK: RK4 
 
 FCT: True
 
@@ -34,4 +34,4 @@ solver: gmresm
 #theta_anisotropic: True
 #adjust_theta: True
 
-outputdir: swiftnondiv_slotcyl_llsgp_adhimexCmax100_FCT #adlimhexrk4Cmax100 #adlimhexrk4EX #adhimexCmax100 #_adhimexEX #_FCT #_adlimhexrk4_FCT #adhimex
+outputdir: swiftnondiv_slotcyl_llsgp_adlimhexrk4Cmax100_FCT #adhimexCmax100_FCT #adlimhexrk4Cmax100 #adlimhexrk4EX #adhimexCmax100 #_adhimexEX #_FCT #_adlimhexrk4_FCT #adhimex
