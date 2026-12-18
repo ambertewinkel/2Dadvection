@@ -559,7 +559,7 @@ def adhimex(config, fields, it, iterations_convergence=np.zeros(10), **kwargs):
             fields.tracer[config.store_all_timesteps*it+1] = field_k.copy() 
     else:     
         if config.FCT_2pass or config.FCT:
-            raise ValueError('FCT is not implemented for periodic BCs.')
+            raise ValueError('FCT is not implemented for nonperiodic BCs.')
         else:
             fields.tracer[config.store_all_timesteps*it+1] = field_k.copy() 
     #print(fields.tracer[config.store_all_timesteps*it+1,:,10])
@@ -611,6 +611,16 @@ def adlimhex_butcher(config):
     return AEx, cEx, nstages
 
 
+def calc_fluxes(config, fields, it, factorfc, factorcf, phi, flux_func):
+    """Calculates the fluxes at faces for a given phi and flux function"""
+
+    flxfc, flxcf = flux_func(config, fields, it, phi) # at [i-1/2,j] and [i,j-1/2]
+    flxfc *= factorfc # at [i-1/2,j]
+    flxcf *= factorcf # at [i,j-1/2]
+
+    return flxfc, flxcf
+
+
 def adlimhex(config, fields, it, iterations_convergence=np.zeros(10), **kwargs):
     """Implement the AdLImHex scheme for the given time step, by default with RK4 in time"""
 
@@ -624,16 +634,24 @@ def adlimhex(config, fields, it, iterations_convergence=np.zeros(10), **kwargs):
     alphafc, alphacf, betafc, betacf = calculate_alpha_beta_adlimhex(config, fields, it, **kwargs)
 
     # Time step
-    fEx_L, fEx_HC = np.zeros((nstages+1, *np.shape(fields.tracer)[1:])), np.zeros((nstages+1, *np.shape(fields.tracer)[1:]))
+    #fEx_L, fEx_HC = np.zeros((nstages+1, *np.shape(fields.tracer)[1:])), np.zeros((nstages+1, *np.shape(fields.tracer)[1:]))
+    fEx = np.zeros((nstages+1, *np.shape(fields.tracer)[1:]))
     field_k = field_prev.copy()
     flxfc_HO, flxcf_HO = np.zeros_like(field_k), np.zeros_like(field_k)
 
     #L_fieldnfc, L_fieldncf = first_order(config, fields, it, field_prev)
-    L_1malpha_beta_fieldn = fluxdiv(fields, *first_order(config, fields, it, field_prev), (1.-alphafc)*betafc, (1.-alphacf)*betacf) # at [i,j]
+    #flxnfc_1malpha_beta_fieldn, flxncf_1malpha_beta_fieldn = first_order(config, fields, it, field_prev) # at [i-1/2,j] and [i,j-1/2] # !!! I want this instead to be the total multiplication at the face so that I can store that rather than having to recalc it later.
+
+    flxLnfc_1malpha_beta_u, flxLncf_1malpha_beta_v = calc_fluxes(config, fields, it, betafc*(1. - alphafc), betacf*(1. - alphacf), field_prev, first_order) # calculates the first-order flux values at faces for the n (k=0) value, needs using each stage # at [i-1/2,j] and [i,j-1/2]
+    L_1malpha_beta_fieldn = fluxdiv(fields, flxLnfc_1malpha_beta_u, flxLncf_1malpha_beta_v, 1., 1.) # at [i,j]
+
+    flxfc_HO += cEx[-1]*flxLnfc_1malpha_beta_u # at [i-1/2,j]
+    flxcf_HO += cEx[-1]*flxLncf_1malpha_beta_v # at [i,j-1/2]
 
     for ik in range(nstages):
         # Calculate the field at stage k      
-        rhs_k = field_prev + config.dt*(np.dot(np.rollaxis(fEx_L[:ik,:],0,3) + np.rollaxis(fEx_HC[:ik,:],0,3), AEx[ik,:ik]) + cEx[ik]*L_1malpha_beta_fieldn) # at [i,j]
+        #rhs_k = field_prev + config.dt*(np.dot(np.rollaxis(fEx_L[:ik,:],0,3) + np.rollaxis(fEx_HC[:ik,:],0,3), AEx[ik,:ik]) + cEx[ik]*L_1malpha_beta_fieldn) # at [i,j] #OG
+        rhs_k = field_prev + config.dt*(np.dot(np.rollaxis(fEx[:ik,:],0,3), AEx[ik,:ik]) + cEx[ik]*L_1malpha_beta_fieldn) # at [i,j]
 
         if ik != 0 and (np.any(betafc) and np.any(betacf)): # necessary for GMRES not breaking down because of existing convergence (when the matrix is full of zeros)
             matrix = partial(adimex_upwind_matrix_func, config=config, fields=fields, it=it, thetafc=alphafc*betafc, thetacf=alphacf*betacf, cEx=cEx[ik]) # at [i,j]
@@ -643,19 +661,41 @@ def adlimhex(config, fields, it, iterations_convergence=np.zeros(10), **kwargs):
         else:
             field_k = rhs_k.copy()
 
+        # Calculate the velocity times the field approximation at faces #OG
+#        if config.adlimhex_RK == 'RK3': # goes with cubic in space
+#            flxkfc_HC, flxkcf_HC = third_order_corr(config, fields, it, field_k) # at [i-1/2,j] and [i,j-1/2]
+#        elif config.adlimhex_RK == 'RK4': # goes with fifth-order in space
+#            flxkfc_HC, flxkcf_HC = fifth_order_corr(config, fields, it, field_k) # at [i-1/2,j] and [i,j-1/2]
+#        flxkfc_L, flxkcf_L = first_order(config, fields, it, field_k) # at [i-1/2,j] and [i,j-1/2]
+#        
         # Calculate the velocity times the field approximation at faces
         if config.adlimhex_RK == 'RK3': # goes with cubic in space
-            flxkfc_HC, flxkcf_HC = third_order_corr(config, fields, it, field_k) # at [i-1/2,j] and [i,j-1/2]
+            flxkfc_HC, flxkcf_HC = calc_fluxes(config, fields, it, 1., 1., field_k, third_order_corr)    #third_order_corr(config, fields, it, field_k) # at [i-1/2,j] and [i,j-1/2]
         elif config.adlimhex_RK == 'RK4': # goes with fifth-order in space
-            flxkfc_HC, flxkcf_HC = fifth_order_corr(config, fields, it, field_k) # at [i-1/2,j] and [i,j-1/2]
-        flxkfc_L, flxkcf_L = first_order(config, fields, it, field_k) # at [i-1/2,j] and [i,j-1/2]
+            flxkfc_HC, flxkcf_HC = calc_fluxes(config, fields, it, 1., 1., field_k, fifth_order_corr)    #fifth_order_corr(config, fields, it, field_k) # at [i-1/2,j] and [i,j-1/2]
+        flxkfc_L, flxkcf_L = calc_fluxes(config, fields, it, 1.-betafc, 1.-betacf, field_k, first_order)          #first_order(config, fields, it, field_k) # at [i-1/2,j] and [i,j-1/2]
 
-        fEx_L[ik,:] = fluxdiv(fields, flxkfc_L, flxkcf_L, 1.-betafc, 1.-betacf)
-        fEx_HC[ik,:] = fluxdiv(fields, flxkfc_HC, flxkcf_HC, 1., 1.)
+        flxkfc = flxkfc_L + flxkfc_HC
+        flxkcf = flxkcf_L + flxkcf_HC
+
+        #fEx_L[ik,:] = fluxdiv(fields, flxkfc_L, flxkcf_L, 1.-betafc, 1.-betacf) #OG
+        #fEx_HC[ik,:] = fluxdiv(fields, flxkfc_HC, flxkcf_HC, 1., 1.) #OG
+        #fEx[ik,:] = fluxdiv(fields, flxkfc_L, flxkcf_L, 1.-betafc, 1.-betacf) + fluxdiv(fields, flxkfc_HC, flxkcf_HC, 1., 1.)
+
+        #fEx_L[ik,:] = fluxdiv(fields, flxkfc_L, flxkcf_L, 1., 1.) #
+        #fEx_HC[ik,:] = fluxdiv(fields, flxkfc_HC, flxkcf_HC, 1., 1.) #
+        fEx[ik,:] = fluxdiv(fields, flxkfc, flxkcf, 1., 1.)
         
         # Accumulate the flux contributions from the stages (needed for FCT) # currently commented out because it is AdHImEx version.
         #flxfc_HO += AEx[-1,ik]*(1 - fields.thetafc[config.store_all_timesteps*it])*flxkfc + AIm[-1,ik]*fields.thetafc[config.store_all_timesteps*it]*flxkfc # at [i-1/2,j]
         #flxcf_HO += AEx[-1,ik]*(1 - fields.thetacf[config.store_all_timesteps*it])*flxkcf + AIm[-1,ik]*fields.thetacf[config.store_all_timesteps*it]*flxkcf # at [i,j-1/2]
+
+        flxfc_HO += AEx[-1,ik]*flxkfc # not problematic wrt last stage as AEx[-1,-1] = 0. so it isn't added # at [i-1/2,j]
+        flxcf_HO += AEx[-1,ik]*flxkcf # not problematic wrt last stage as AEx[-1,-1] = 0. so it isn't added # at [i,j-1/2]
+
+    flxfinalfc, flxfinalcf = calc_fluxes(config, fields, it, alphafc*betafc, alphacf*betacf, field_k, first_order) # at [i-1/2,j] and [i,j-1/2]
+    flxfc_HO += cEx[-1]*flxfinalfc # final stage contribution for flxfc_HO from the implicit solve bit (needs to be outside stage loop because it is the only final stage contribution)
+    flxcf_HO += cEx[-1]*flxfinalcf # final stage contribution for flxcf_HO from the implicit solve bit (needs to be outside stage loop because it is the only final stage contribution)
 
     # Implement FCT if required # not up-to-date for AdLImHEx (flxfc_HO and flxcf_HO are not calculated for AdLImHEx, but they are needed for FCT)
     if config.BC_x == 'periodic' and config.BC_y == 'periodic': # to avoid having to implement boundaries for Hadley nonperiodic BC. Not planning to implement FCT results for this for now (22-03-2026)
@@ -667,7 +707,7 @@ def adlimhex(config, fields, it, iterations_convergence=np.zeros(10), **kwargs):
             fields.tracer[config.store_all_timesteps*it+1] = field_k.copy() 
     else:     
         if config.FCT_2pass or config.FCT:
-            raise ValueError('FCT is not implemented for periodic BCs.')
+            raise ValueError('FCT is not implemented for nonperiodic BCs.')
         else:
             fields.tracer[config.store_all_timesteps*it+1] = field_k.copy() 
 
@@ -794,7 +834,7 @@ def RK4CN_5Ex3Im(config, fields, it, iterations_convergence=np.zeros(10), **kwar
             fields.tracer[config.store_all_timesteps*it+1] = field_k.copy() 
     else:     
         if config.FCT_2pass or config.FCT:
-            raise ValueError('FCT is not implemented for periodic BCs.')
+            raise ValueError('FCT is not implemented for nonperiodic BCs.')
         else:
             fields.tracer[config.store_all_timesteps*it+1] = field_k.copy() 
 
@@ -920,6 +960,6 @@ def RK438PR2_5Ex3Im(config, fields, it, iterations_convergence=np.zeros(10), **k
             fields.tracer[config.store_all_timesteps*it+1] = field_k.copy() 
     else:     
         if config.FCT_2pass or config.FCT:
-            raise ValueError('FCT is not implemented for periodic BCs.')
+            raise ValueError('FCT is not implemented for nonperiodic BCs.')
         else:
             fields.tracer[config.store_all_timesteps*it+1] = field_k.copy() 
